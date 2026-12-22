@@ -78,20 +78,21 @@ def ingest(inbox, cfg, demo=False):
 
     for p in sorted(inbox.rglob("*")):
         rel = p.relative_to(inbox)
+        shown = rel.as_posix()  # The same path, and so the same record ID, on every system.
         if any(s.startswith(".") for s in rel.parts) or p.is_symlink() or not p.is_file():
             continue
         ext = p.suffix.lower()
         if ext not in {".csv", ".md", ".txt", ".json", ".vtt", ".srt"}:
-            issues.append(f"Unsupported file {rel}. Export as text, Markdown or CSV.")
+            issues.append(f"Unsupported file {shown}. Export as text, Markdown or CSV.")
             continue
         if p.stat().st_size > 25_000_000:
-            issues.append(f"Split {rel} into files under 25 MB.")
+            issues.append(f"Split {shown} into files under 25 MB.")
             continue
         if ext == ".csv" and rel.parts[0].lower() == "sources":
             for i,row in records(p):
                 title = row.get("name") or row.get("title") or row.get("subject") or f"{p.stem} {i}"
                 body = "\n".join(f"{k} — {v}" for k,v in row.items() if v)
-                where = f"{rel} row {i}"
+                where = f"{shown} row {i}"
                 if not body or len(body)>40000:
                     issues.append(f"{where} needs between 1 and 40,000 characters.")
                     continue
@@ -102,7 +103,7 @@ def ingest(inbox, cfg, demo=False):
                 if not context:
                     issues.append(f"{where} needs source text in addition to assignment fields.")
                     continue
-                source=node("Source",key("source",f"{rel}/row/{rid}"),title[:115],context)
+                source=node("Source",key("source",f"{shown}/row/{rid}"),title[:115],context)
                 source.update(assignments(row,where,issues))
                 mark(source["id"],[access.declared(rel,"",levels)[0],row.get("access")],where)
                 add(source,where)
@@ -112,7 +113,7 @@ def ingest(inbox, cfg, demo=False):
                 def get(field):
                     return next((row[norm(a)] for a in cfg["aliases"][field] if row.get(norm(a))), "")
                 mail = get("email").casefold()
-                where = f"{rel} row {i}"
+                where = f"{shown} row {i}"
                 if not re.fullmatch(r"[^@\s]+@[^@\s]+\.[^@\s]+", mail):
                     issues.append(f"{where} needs an email address. Check aliases in settings.json.")
                     continue
@@ -139,14 +140,14 @@ def ingest(inbox, cfg, demo=False):
             continue
         text = p.read_text(encoding="utf-8-sig").strip()
         if "\0" in text:
-            issues.append(f"Binary file {rel}. Export as UTF-8 text.")
+            issues.append(f"Binary file {shown}. Export as UTF-8 text.")
             continue
         if not text:
-            issues.append(f"Empty file {rel}")
+            issues.append(f"Empty file {shown}")
             continue
         level, text, unknown = access.declared(rel, text, levels)
         if not text:
-            issues.append(f"Empty file {rel}")
+            issues.append(f"Empty file {shown}")
             continue
         title = text.splitlines()[0].lstrip("# ").strip()[:115] if text.startswith("#") else p.stem
         url = re.search(r"(?m)^https?://[^\s<>]+$", text)
@@ -154,10 +155,10 @@ def ingest(inbox, cfg, demo=False):
         for i, body in enumerate(chunks):
             label = title + (f" ({i+1}/{len(chunks)})" if len(chunks)>1 else "")
             status = "Public" if demo and "Public product reference" in text else "Example" if demo else "Review"
-            ident = key("source", f"{rel}/{i}")
-            mark(ident, [unknown or level] if not i else [level], str(rel))
+            ident = key("source", f"{shown}/{i}")
+            mark(ident, [unknown or level] if not i else [level], shown)
             add(node("Source", ident, label or p.name, body,
-                     status=status, url=url[0] if url else ""), str(rel))
+                     status=status, url=url[0] if url else ""), shown)
     for ident, names in marks.items():
         if names:
             nodes[ident]["access"] = access.strictest(names, levels)

@@ -4,6 +4,7 @@ import json
 import math
 from pathlib import Path
 import re
+import sys
 
 
 DEMO = Path(__file__).resolve().parent / "preview" / "graph.json"
@@ -348,6 +349,9 @@ def markdown(data):
 
 
 def main():
+    for stream in (sys.stdout, sys.stderr):
+        if hasattr(stream, "reconfigure"):
+            stream.reconfigure(encoding="utf-8")  # Windows would otherwise garble accents and dashes.
     parser = argparse.ArgumentParser(description=__doc__)
     source = parser.add_mutually_exclusive_group(required=True)
     source.add_argument("--demo", action="store_true", help="read preview/graph.json or bundled demo")

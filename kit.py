@@ -1090,6 +1090,9 @@ def showcase():
 
 
 def main():
+    for stream in (sys.stdout, sys.stderr):
+        if hasattr(stream, "reconfigure"):
+            stream.reconfigure(encoding="utf-8")  # Windows would otherwise garble accents and dashes.
     os.umask(0o077)
     parser=argparse.ArgumentParser(description=__doc__)
     parser.add_argument("action",nargs="?",default="demo",choices=["showcase","demo","init","run","pull","sync","start","tune","refresh","review","tick","live","status","doctor","obsidian",
