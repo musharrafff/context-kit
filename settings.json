@@ -1,0 +1,68 @@
+{
+  "company": "",
+  "refresh_hours": 6,
+  "review_hours": 24,
+  "review_model": "",
+  "min_accounts": 2,
+  "review_days": 90,
+  "topics": {
+    "Privacy and retention": ["privacy", "retention", "logs", "logging", "keep my prompt", "personal data"],
+    "Pricing and budget": ["cost", "pricing", "price", "budget", "billing", "discount", "expensive"],
+    "Integration": ["integration", "sdk", "onboarding", "migration", "setup"],
+    "Alternatives": ["competitor", "alternative", "self-hosted", "self-hosting", "offline"],
+    "Buying signals": ["paid pilot", "paid trial", "approved", "procurement", "contract", "signed"],
+    "Customer friction": ["blocked", "objection", "struggle", "churn", "issue", "confusing", "lost"]
+  },
+  "aliases": {
+    "email": ["email", "email address", "work email", "e-mail 1 - value", "primary email"],
+    "name": ["name", "full name", "contact name"],
+    "company": ["company", "organization", "company name", "account", "account name", "organization name"],
+    "role": ["role", "job title", "title", "position", "organization title"]
+  },
+  "workspace": {
+    "teams": [
+      "Sales",
+      "Marketing",
+      "Product",
+      "Operations",
+      "Customer success"
+    ],
+    "stages": [
+      "Discovery",
+      "Evaluation",
+      "Pilot",
+      "Blocked",
+      "Won",
+      "Lost"
+    ],
+    "priorities": [
+      "Urgent",
+      "High",
+      "Normal",
+      "Low"
+    ],
+    "routing": {
+      "Account": "Sales",
+      "Contact": "Sales",
+      "Topic": "Marketing",
+      "sales": "Sales",
+      "marketing": "Marketing",
+      "audit": "Operations"
+    }
+  },
+  "kinds": {},
+  "access": {
+    "levels": ["Everyone", "Team", "Leadership"],
+    "default": "Team",
+    "rules": []
+  },
+  "update": {
+    "publish": false,
+    "trusted": []
+  },
+  "factories": {
+    "enabled": ["call-prep"],
+    "level": ""
+  },
+  "enabled_agents": ["sales", "marketing", "audit"]
+}

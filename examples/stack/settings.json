@@ -1,0 +1,8 @@
+{
+  "kinds": {
+    "Project": {"plural": "Projects", "team": "Product", "words": ["epic", "initiative"], "done": ["shipped"], "match_title": true},
+    "Issue": {"plural": "Issues", "team": "Product", "words": ["ticket", "bug"], "done": ["shipped"]},
+    "Campaign": {"plural": "Campaigns", "team": "Marketing", "words": ["launch"], "match_title": true},
+    "Content": {"plural": "Content", "team": "Marketing", "words": ["article", "page", "post"], "done": ["published"]}
+  }
+}

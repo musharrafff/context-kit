@@ -1,0 +1,9 @@
+{
+  "id": "context-kit",
+  "name": "Context Kit",
+  "version": "0.2.0",
+  "minAppVersion": "1.5.0",
+  "description": "Open the generated team workspace and interactive context map in this vault.",
+  "author": "Context Kit contributors",
+  "isDesktopOnly": true
+}

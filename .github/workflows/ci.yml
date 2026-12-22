@@ -1,0 +1,50 @@
+name: Offline checks
+
+on: [push, pull_request]
+
+permissions:
+  contents: read
+
+jobs:
+  package:
+    strategy:
+      fail-fast: false
+      matrix:
+        include:
+          - {os: ubuntu-latest, python: "3.10"}
+          - {os: macos-latest, python: "3.14"}
+          - {os: windows-latest, python: "3.14"}
+    runs-on: ${{ matrix.os }}
+    timeout-minutes: 10
+    env:
+      PYTHONUTF8: "1"
+      PYTHONDONTWRITEBYTECODE: "1"
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          persist-credentials: false
+      - uses: actions/setup-python@v5
+        with:
+          python-version: ${{ matrix.python }}
+      - name: Check launchers and packaging
+        run: python -m unittest discover -s tests -p test_release.py -v
+      - name: Build and unpack a local preview
+        run: |
+          python tools/release.py --preview -o "${{ runner.temp }}/preview.zip"
+          python -m zipfile -e "${{ runner.temp }}/preview.zip" "${{ runner.temp }}"
+      - name: Run offline tests from the extracted package
+        working-directory: ${{ runner.temp }}/context-kit-preview
+        run: python -m unittest discover -s tests -v
+      - name: Install on Windows from the built package
+        if: runner.os == 'Windows'
+        shell: powershell
+        run: |
+          $env:CONTEXT_KIT_HOME = "$env:RUNNER_TEMP\installed"
+          $env:CONTEXT_KIT_SETUP = "no"
+          $port = 8123
+          $env:CONTEXT_KIT_URL = "http://127.0.0.1:${port}/preview.zip"
+          $server = Start-Process python -ArgumentList "-m","http.server","$port","--bind","127.0.0.1" -WorkingDirectory $env:RUNNER_TEMP -PassThru
+          Start-Sleep 3
+          try { & .\install.ps1 } finally { Stop-Process $server.Id }
+          python "$env:CONTEXT_KIT_HOME\kit.py" demo
+          if ($LASTEXITCODE) { exit 1 }
