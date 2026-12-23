@@ -15,7 +15,7 @@ import access
 import engine  # engine imports this module too, so use its names only inside functions.
 import notion
 import workspace
-from briefs import SECRET
+from briefs import mask, owner
 
 BUILTIN = ("Account", "Contact", "Source", "Meeting", "Topic", "Brief", "Task")
 READERS = ("agent", "notion")
@@ -157,6 +157,61 @@ def approve(folder, data):
 
 def stamp(when=None):
     return (when or datetime.now(timezone.utc)).strftime("%Y-%m-%dT%H:%M:%SZ")
+
+
+# Secrets. The kit keeps the record, never the value, and tells the admin where one was.
+
+SECRETS = "withheld.json"
+
+
+def strip(record):
+    """Remove credential values from every text field. Names what was found in removed."""
+    found = set()
+    for field in ("title", "text", "page_body", "url", "status", "next_step", "owner", "name", "role", "company"):
+        if isinstance(record.get(field), str):
+            text, kinds = mask(record[field])
+            if kinds:
+                record[field] = "" if field == "url" else text
+                found |= set(kinds)
+    if mask(record.get("external_id", ""))[1]:
+        raise ValueError("external_id holds a password or key. Use the tool's own ID.")
+    if found:
+        record["removed"] = sorted(found)
+    return record
+
+
+def withhold(folder, system, ident, title, kinds):
+    """Remember that a secret was left out, for the admin. Forget it once the original is clean."""
+    log = read(folder / SECRETS, {})
+    before = dict(log)
+    log.pop(ident, None)
+    if kinds:
+        log[ident] = dict(system=system, title=title, found=list(kinds))
+    if log != before:
+        store(folder / SECRETS, log)
+
+
+def withheld(folder):
+    log = read(folder / SECRETS, {})
+    if not log:
+        return []
+    lines = ["", f"Secrets were left out of {len(log)} record{'' if len(log) == 1 else 's'}. Context Kit never stores them, and no agent will add them for you.",
+             "Remove each one from the original and replace it, because others may have seen it. If someone needs it, share it yourself in a password manager."]
+    lines += [f"  {r['system']}: {r['title']} ({', '.join(r['found'])})" for r in list(log.values())[:20]]
+    return lines + ([f"  and {len(log) - 20} more in private/{SECRETS}"] if len(log) > 20 else [])
+
+
+def level(folder, record, levels):
+    """(default, least) level the approved stack gives this kind of record. Empty when it says nothing."""
+    system = next((s for s in (read(folder / "stack.json") or {}).get("systems", []) if access.slug(s["name"]) == access.slug(record["system"])), None)
+    kind = record.get("type") or record["kind"].title()
+    found = [c for c in system["collections"] if c.get("kind") == kind] or system["collections"] if system else []
+    named = [c.get("access", "") for c in found]
+    ranks = [levels.index(v) for v in (access.find(n, levels) for n in named) if v]
+    if not ranks:
+        return "", ""
+    # One tool can hold open and restricted folders. An agent that does not say which gets the strictest.
+    return levels[max(ranks)], levels[min(ranks)] if all(named) else ""
 
 
 def uses_notion(folder):
@@ -334,10 +389,15 @@ def refresh(folder, cfg):
                 row = _row(page, s["name"], c, before.get("page_body") if same else None)
                 if not row["title"] or (row["type"] == "Contact" and "@" not in row["email"]):
                     skipped.append(f"{s['name']} / {c['name']}: a row without a {'title' if not row['title'] else 'valid email'}")
-                elif SECRET.search(row["title"] + "\n" + row["text"]):
-                    skipped.append(f"{s['name']} / {c['name']}: a row that looks like it holds a password or key")
                 else:
+                    strip(row)
+                    if same and before.get("removed"):  # The cached page text is already clean.
+                        row["removed"] = sorted({*before["removed"], *row.get("removed", ())})
+                    withhold(folder, s["name"], ref(s["name"], row["external_id"]), row["title"], row.get("removed", ()))
                     rows.append(row)
+        gone = {ref(s["name"], i) for i in old} - {ref(s["name"], r["external_id"]) for r in rows}
+        for i in gone:
+            withhold(folder, s["name"], i, "", ())
         store(target, dict(rows=rows, skipped=skipped))
         collected(folder, cfg, s["name"], stamp(began))
     return skipped
@@ -406,7 +466,7 @@ def merge(nodes, folder, cfg, paths=None, demo=False):
             if r.get("text") and r["text"] not in n["body"]:
                 n["body"] += "\n\n" + r["text"]
             n["url"] = n["url"] or r.get("url", "")
-        n.update({f: r[f] for f in ("owner", "team", "stage", "priority", "due", "next_step") if r.get(f)})
+        n.update({f: owner(r[f]) if f == "owner" else r[f] for f in ("owner", "team", "stage", "priority", "due", "next_step") if r.get(f)})
         n.update(system=r["system"], ref=r["external_id"])
         # An item exists only in its tool. An account or contact may also have fields people keep here.
         work = ("owner", "team", "stage", "priority", "due", "next_step")
@@ -474,4 +534,4 @@ def report(folder, cfg):
     for p in sorted((folder / "existing").glob("*.json")):
         gone = Counter(read(p).get("skipped", []))
         lines += [f"Skipped {n}: {what}" for what, n in gone.items()]
-    return "\n".join(lines)
+    return "\n".join(lines + withheld(folder))

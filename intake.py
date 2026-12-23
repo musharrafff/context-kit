@@ -11,7 +11,7 @@ import json
 import re
 
 import access
-from briefs import SECRET
+from briefs import mask
 from engine import key as record_key, norm, records
 import stack
 import workspace
@@ -79,9 +79,7 @@ def validate(record, levels, types=("Account", "Task", "Meeting")):
     if not isinstance(emails, list) or len(emails) > 100 or not all(isinstance(e, str) and MAIL.fullmatch(e) for e in emails):
         raise ValueError("people must be a list of email addresses.")
     out["people"] = list(dict.fromkeys(e.casefold() for e in emails))
-    if SECRET.search(out["title"] + "\n" + out["text"]):
-        raise ValueError("This text looks like it holds a password or key. Remove that part and stage it again.")
-    return out
+    return stack.strip(out)
 
 
 def ident(record):
@@ -94,9 +92,35 @@ def types(folder):
     return stack.types(json.loads(settings.read_text(encoding="utf-8"))) if settings.exists() else ("Account", "Task", "Meeting")
 
 
+def current(folder, record):
+    """Levels this record already has, waiting or approved."""
+    held = [stack.read(folder / "intake" / (ident(record) + ".json"), {}).get("access", "")]
+    if record["kind"] == "item":
+        held.append(stack.read(item_path(folder, record), {}).get("access", ""))
+    elif record["kind"] == "source" and (saved := folder / "inbox" / path(record)).exists():
+        line = re.search(r"(?m)^Access: (.+)$", "\n".join(saved.read_text(encoding="utf-8").splitlines()[:8]))
+        held.append(line[1] if line else "")
+    elif record["kind"] == "contact" and (book := folder / "inbox" / CONTACTS).exists():
+        held += [row.get("contactaccess", "") for _, row in records(book) if row.get("email") == record["email"]]
+    return held
+
+
+def settle(folder, record, levels):
+    """Reading a record again may restrict it, never open it up. A lower level is a request to the admin."""
+    asked = record["access"]
+    given = asked or stack.level(folder, record, levels)[0]
+    held = access.strictest([*current(folder, record), stack.level(folder, record, levels)[1]], levels)
+    record["access"] = access.strictest([given, held], levels)
+    record.pop("asked", None)
+    if asked and record["access"] != asked:
+        record["asked"] = asked
+    return record
+
+
 def stage(folder, record, levels):
     """Validate one record and hold it. The same external ID replaces its earlier version."""
-    record = validate(record, levels, types(folder))
+    record = settle(folder, validate(record, levels, types(folder)), levels)
+    stack.withhold(folder, record["system"], ident(record), record.get("title") or record.get("name") or "a contact", record.pop("removed", ()))
     target = folder / "intake"
     target.mkdir(parents=True, exist_ok=True)
     tmp = target / (ident(record) + ".tmp")
@@ -139,13 +163,16 @@ def report(folder):
         name = r["title"] if r["kind"] != "contact" else (r["name"] or r["email"])
         state = "update" if (folder / "inbox" / path(r)).exists() or item_path(folder, r).exists() else "new"
         lines.append(f"  {key}  {state:6}  {r['access'] or 'default level'}  {name}")
+        if r.get("asked"):
+            lines.append(f"      asks to go from {r['access']} to {r['asked']}. It stays at {r['access']} unless you add --lower {key}")
     if len(rows) > 40:
         lines.append(f"  and {len(rows) - 40} more in private/intake")
-    return "\n".join(lines)
+    return "\n".join(lines + stack.withheld(folder))
 
 
-def approve(folder, cfg, systems=None):
-    """Move staged records into the inbox. systems limits this to tools the admin trusts."""
+def approve(folder, cfg, systems=None, lower=()):
+    """Move staged records into the inbox. systems limits this to tools the admin trusts.
+    lower names the waiting records the admin agrees to open to more people."""
     rows = {k: r for k, r in pending(folder).items() if systems is None or access.slug(r["system"]) in systems}
     if not rows:
         return 0, []
@@ -159,8 +186,16 @@ def approve(folder, cfg, systems=None):
     book = {}
     if (inbox / CONTACTS).exists():
         book = {row["email"]: row for _, row in records(inbox / CONTACTS)}
+    if unknown := set(lower) - {k for k, r in rows.items() if r.get("asked")}:
+        raise ValueError("Not waiting for a lower level: " + ", ".join(sorted(unknown)))
+    levels = access.options(cfg)["levels"]
     added, skipped, refs = 0, [], stack.read(folder / "refs.json", {})
-    for r in rows.values():
+    for key, r in rows.items():
+        asked = r.pop("asked", "")
+        if key in lower:
+            r["access"] = asked
+        else:
+            r["access"] = access.strictest([r["access"], *current(folder, r)], levels)
         if r["kind"] == "contact":
             if r["email"] in known:
                 skipped.append(r["email"])

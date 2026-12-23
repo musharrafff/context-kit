@@ -20,15 +20,105 @@ MAX_BYTES = 64 * 1024 * 1024
 MAX_EVIDENCE = 8
 EXCERPT = 420
 ID = re.compile(r"[A-Za-z0-9_-]{1,128}")
-SECRET = re.compile(
-    r"(?i)\b(?:password|passwd|api[ _-]?key|(?:access[ _-]?)?token|authorization|"
-    r"secret|credential|private[ _-]?key)\b[\"']?\s*[:=—]|\bbearer\s+\S+|"
-    r"\b(?:ntn_|secret_|sk-|ghp_|xox[baprs]-)\S+|-----BEGIN .*PRIVATE KEY")
+GONE = "[secret removed]"
+# Values that give themselves away, with or without a label.
+SHAPES = [("private key", re.compile(r"-----BEGIN [A-Z ]*PRIVATE KEY-----(?:.*?-----END [A-Z ]*PRIVATE KEY-----|.*)", re.S)),
+          ("access token", re.compile(r"\beyJ[\w-]{6,}\.[\w-]{6,}\.[\w-]*")),
+          ("API key", re.compile(r"\b(?:ntn_|secret_|sk-|[sr]k_(?:live|test)_|gh[pousr]_|github_pat_|glpat-|xox[a-z]-|xapp-|AKIA|ASIA|AIza|ya29\.|SG\.|"
+                                 r"lin_api_|hf_|npm_|pat-[a-z]{2}\d-|whsec_|shp(?:at|ss|pa)_|dop_v1_|sq0[a-z]{3}-)(?=[\w.-]{8})[\w.-]*\w")),
+          ("password in a link", re.compile(r"(?<=://)[^\s/@:]+:[^\s/@]+(?=@)")),
+          ("access token", re.compile(r"(?i)(?<=[?&#])(?:access_?token|id_?token|token|api_?key|key|secret|sig|signature|password|code)=[^\s&#\"'<>]{6,}")),
+          # Letters in both cases with digits in two places: generated, whatever it is called. Links and paths keep their IDs.
+          ("unlabelled key", re.compile(r"(?<![\w/=.%-])[A-Za-z0-9]{16,}(?![\w/])")),
+          ("PIN", re.compile(r"(?<=\bPIN: )\d{4,8}\b|(?<=\bPIN )\d{4,8}\b"))]
+PASSWORD = r"pass(?:word|wd|phrase|code|wort)|pwd?|contrase[nñ]a|mot de passe|senha|wachtwoord"
+LABEL = (r"(?:" + PASSWORD + r"|pass|creds|api[ _-]?key|apikey|(?:access|auth|refresh|session|bearer|bot)[ _-]?token|token|authorization|(?:client[ _-]?)?secret|"
+         r"credentials?|(?:private|signing|encryption|access)[ _-]?key|(?:one[ -]time|recovery|backup|2fa|mfa|verification)[ _-]?codes?|otp)")
+SEP = r"[\"'`]?\s*(?:[:=—–|]|->|=>)+\s*(?:bearer\s+|basic\s+)?[\"'`]?"
+VALUE = r"([^\s\"'`|<>,;]+)"
+PROSE = set("missing none null required invalid expired empty reset unknown changed wrong incorrect rejected needed yes no ok todo tbd n/a".split())
+# A label may follow an escaped line break when an agent stores raw JSON.
+WORD = re.compile(r"(?i)(?:(?<![a-z])|(?<=\\[nrt]))(?:" + LABEL + r"|bearer)(?![a-z])")
+# After a label: "password: x", then "api_key value: x", "the token for staging is x", a line of its own, "Bearer x".
+DIRECT = re.compile(r"(?i)" + SEP + VALUE)
+LOOSE = [re.compile(r"(?i)[\"'`]?(?:[ \t]+[\w'-]+){0,5}?" + SEP + VALUE),
+         re.compile(r"(?i)[\"'`]?(?:[ \t]+[\w'-]+){0,5}?\s+(?:is|was|are|to|as|becomes)\s+[\"'`]?" + VALUE),
+         re.compile(r"[ \t]*\n\s*" + VALUE), re.compile(r"[ \t]+[\"'`]?" + VALUE)]
+# Before a label: "x is the api key".
+BEFORE = re.compile(r"(?i)" + VALUE + r"[\"'`]?\s+(?:is|was|as|for)\s+(?:(?:the|our|my|your|a|new|old)\s+)*(?:[\w-]+\s+){0,2}$")
 ADDRESS = re.compile(r"(?i)(?:\b[a-z]{2,12}://|www\.|/|[a-z]:[\\/])\S+|(?<!\S)\S*@\S+")
 PHONE = re.compile(r"(?<!\w)\+?(?:\d[ ().-]*){9,}\d(?!\w)")
 POSITIVE = re.compile(r"\b(approved|won|accepted|cleared|resolved|signed)\b", re.I)
 NEGATIVE = re.compile(r"\b(rejected|blocked|paused|lost|declined|deferred|unresolved)\b", re.I)
 DECISION = re.compile(r"\b(decision|decided|chose|chosen)\b", re.I)
+
+
+def _coded(value):
+    """Looks generated: long enough and mixed, unlike a word, a date, an amount or a ticket code."""
+    v = value.strip(".,;:!?()[]{}*_")
+    if len(v) < 6 or "@" in v or "://" in v or re.fullmatch(r"[A-Za-z]{2,10}-\d{1,6}|[\d.,:/%$€£+-]+[A-Za-z]{0,2}|\d+-[a-z-]+", v):
+        return False
+    letters, digits = re.search(r"[A-Za-z]", v), re.search(r"\d", v)
+    return bool(letters and digits or letters and re.search(r"[!#$%^&*+=~]", v) or re.search(r"[a-z][A-Z].*[a-z][A-Z]", v)
+                or len(v) >= 24 and re.fullmatch(r"[A-Za-z]+", v))
+
+
+def mask(text):
+    """Take credential values out of a text and keep the rest. Returns (text, kinds of secret found).
+
+    Working on the value, not the label, means rewording a label does not let it through.
+    """
+    kinds = set()
+    for kind, pattern in SHAPES:
+        def swap(m, kind=kind):
+            if kind == "unlabelled key" and not (re.search(r"\d[A-Za-z]+\d", m[0]) and re.search("[a-z]", m[0]) and re.search("[A-Z]", m[0])):
+                return m[0]
+            kinds.add(kind)
+            return GONE
+        text = pattern.sub(swap, text)
+    spans = {}
+    for label in WORD.finditer(text):
+        near = text[label.end():label.end() + 400]
+        first = DIRECT.match(near)
+        # After a colon a password or key goes even when it is a plain word. Everything else has to look generated.
+        found = [(first, 0)] if first and re.search(PASSWORD + "|key", label[0], re.I) and first[1].casefold().rstrip(".,!?") not in PROSE else []
+        found += [(m, 0) for p in LOOSE if (m := p.match(near)) and _coded(m[1])] if not found else []
+        start = max(0, label.start() - 200)
+        if not found and (m := BEFORE.search(text[start:label.start()])) and _coded(m[1]):
+            found = [(m, start - label.end())]
+        for m, offset in found[:1]:
+            value = m[1].rstrip(".)]}" if first is m else ".,;:!?)]}")
+            at = label.end() + offset + m.start(1)
+            if value and GONE[1:7] not in value:
+                spans[at] = at + len(value)
+                kinds.add(re.sub(r"[ _-]+", " ", label[0].casefold()))
+    for at in sorted(spans, reverse=True):
+        text = text[:at] + GONE + text[spans[at]:]
+    return text, sorted(kinds)
+
+
+def owner(value):
+    """A person as people write it. Tools often store an owner as a work email."""
+    if not isinstance(value, str):
+        return ""
+    value = re.sub(r"(?<=\w)\s*<[^<>\s]+@[^<>\s]+>", "", value)
+    return re.sub(r"([^\s,;<>@]+)@[^\s,;<>]+", lambda m: " ".join(w[:1].upper() + w[1:] for w in re.split(r"[._+-]+", m[1]) if w), value)
+
+
+def field(row, name):
+    return clean(owner(row.get(name)) if name in ("owner", "verified_by") else row.get(name))
+
+
+def _named(person, given):
+    """Dan is Dan Whitlock, not Daniel Osei or Jordan Pike."""
+    a, b = (set(re.findall(r"\w+", owner(v).casefold())) for v in (person, given))
+    return bool(a and b) and (a <= b or b <= a)
+
+
+def _dated(row):
+    """The date a record states for itself. Dates inside the text may be plans, so they do not count."""
+    found = re.search(r"(?m)^(?:Imported from .{1,60}, |Date: )(\d{4}-\d\d-\d\d)$", str(row.get("body") or ""))
+    return found[1] if found else ""
 
 
 def clean(value):
@@ -38,9 +128,9 @@ def clean(value):
     if len(value) > 64_000:
         return "[redacted]"
     text = " ".join(value.split())
-    text = "".join(c for c in text if c.isprintable())
-    if SECRET.search(text):
-        return "[redacted]"
+    if not text.isprintable():
+        text = "".join(c for c in text if c.isprintable())
+    text = mask(text)[0]
     return PHONE.sub("[redacted]", ADDRESS.sub("[redacted]", text))
 
 
@@ -95,7 +185,7 @@ def build(rows, ident, limit):
     root = rows.get(ident)
     if not root or not (root.get("kind") in KINDS or ident.startswith("item-")):
         raise ValueError("No visible account, topic or work item with this ID.")
-    handoff = {key: clip(value, 180) for key in FIELDS if (value := clean(root.get(key)))}
+    handoff = {key: clip(value, 180) for key in FIELDS if (value := field(root, key))}
     links = set(root.get("links", []))
     sources = [r for r in rows.values() if r.get("kind") in NOTES
                and (r["id"] in links or ident in r.get("links", []))]
@@ -189,7 +279,7 @@ def start(graph, task, person=""):
         raise ValueError("person is a name.")
     rows = {i: r for i, r in visible(graph).items() if clean(r.get("status")).casefold() != "suggested" and r["kind"] != "Brief" and i != "audit"}
     wanted, low = _words(task), " ".join(task.casefold().split())
-    texts = {i: (clean(r.get("title")).casefold(), " ".join(clean(r.get(k)) for k in ("body", "status", "stage", "next_step", "owner")).casefold())
+    texts = {i: (clean(r.get("title")).casefold(), " ".join(field(r, k) for k in ("body", "status", "stage", "next_step", "owner")).casefold())
              for i, r in rows.items()}
     rare = {}
     for w in wanted:
@@ -239,7 +329,7 @@ def start(graph, task, person=""):
         r = rows[i]
         out = summary(r)
         for k in ("system", "team", "owner", "stage", "due", "next_step"):
-            if value := clean(r.get(k)):
+            if value := field(r, k):
                 out[k] = clip(value, 180)
         if ended(r):
             out["closed"] = True
@@ -252,14 +342,26 @@ def start(graph, task, person=""):
     pick = lambda test, n: [i for i in order if total[i] >= floor and test(rows[i])][:n]
     work = pick(lambda r: r["id"].startswith(("item-", "native-")) or (r["kind"] == "Task" and clean(r.get("owner"))), 10)
     evidence = pick(lambda r: r["kind"] in NOTES, 6)
+    # A busy customer spreads its score so thin that each record falls below the floor. Being named is reason enough, newest first.
+    named, busy = [i for i in top if rows[i]["kind"] == "Account" and direct[i] >= 12], []
+    for i in named:
+        near = sorted(links[i], key=lambda o: (_dated(rows[o]), total.get(o, 0), o), reverse=True)
+        calls = [o for o in near if rows[o]["kind"] in NOTES]
+        evidence += [o for o in calls if o not in evidence][:6 - len(evidence)]
+        work += [o for o in near if o.startswith("item-") and o not in work and not ended(rows[o])][:10 - len(work)]
+        for o in (*evidence, *work):
+            if o in links[i] and o not in direct:
+                via.setdefault(o, (0, i))
+        if len(calls) > 6:
+            busy.append(f"{clean(rows[i]['title'])} has {len(calls)} calls, notes or documents and only the closest are here. Search for its name with kind Source to see the rest.")
     accounts, topics = pick(lambda r: r["kind"] == "Account", 5), pick(lambda r: r["kind"] == "Topic", 4)
     # A customer waiting on the main work matters, however many other records that work touches.
     accounts += [i for i in order if rows[i]["kind"] == "Account" and i not in accounts and links[i] & set(work[:4])][:5 - len(accounts)]
     shown = {*work, *evidence, *accounts}
     people = {}
     for i in [*work, *accounts]:
-        if (owner := clean(rows[i].get("owner"))) and not ended(rows[i]):
-            people.setdefault(owner, []).append(clip(clean(rows[i]["title"]), 80))
+        if (name := field(rows[i], "owner")) and not ended(rows[i]):
+            people.setdefault(name, []).append(clip(clean(rows[i]["title"]), 80))
     out = dict(task=clip(clean(task), 300), updated=graph.get("updated"), audience=graph.get("audience") or "Full workspace",
                accounts=[line(i) for i in accounts],
                work=[dict(line(i), text=clip(excerpt(rows[i]), 240)) for i in work],
@@ -268,11 +370,10 @@ def start(graph, task, person=""):
                already_on_it=[dict(person=p, records=t[:4]) for p, t in list(people.items())[:8]],
                changed=[dict(id=c["id"], change=c.get("change", "")) for c in ((graph.get("changes") or {}).get("items") or []) if c.get("id") in shown])
     if person.strip():
-        name = person.strip().casefold()
-        mine = [i for i, r in rows.items() if name in clean(r.get("owner")).casefold() and not ended(r)]
+        mine = [i for i, r in rows.items() if _named(person, r.get("owner")) and not ended(r)]
         mine.sort(key=lambda i: (rows[i].get("due") or "9999", i))
         out["your_open_work"] = [line(i) for i in mine[:10]]
-    notes = []
+    notes = busy
     if not direct:
         notes.append("Nothing in the shared context matches this task. Say so, and ask the person where to look.")
     if missing := sorted(w for w, v in rare.items() if not v):

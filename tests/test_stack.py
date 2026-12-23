@@ -38,7 +38,8 @@ def text(kind, value):
     return {"id": "x", "type": kind, kind: [{"plain_text": value}]}
 
 
-class Existing(unittest.TestCase):
+class Company(unittest.TestCase):
+    """A company with its own Notion boards, and no tests of its own."""
     def setUp(self):
         root = tempfile.TemporaryDirectory()
         self.addCleanup(root.cleanup)
@@ -96,6 +97,8 @@ class Existing(unittest.TestCase):
         self.stage(type="Project", external_id="PRJ-1", title="Offline mode", url="", links=[])
         intake.approve(self.folder, self.cfg)
 
+
+class Existing(Company):
     def test_existing_board_is_read_in_place(self):
         self.ready()
         rows = self.update()
@@ -405,7 +408,7 @@ class Existing(unittest.TestCase):
         self.assertIn("Shared by Ana", found["body"])
 
     def test_bad_input_is_refused(self):
-        for bad in (dict(type="Brief"), dict(type="Unknown"), dict(links=["no-system"]), dict(due="soon"), dict(text="password: hunter2hunter2")):
+        for bad in (dict(type="Brief"), dict(type="Unknown"), dict(links=["no-system"]), dict(due="soon")):
             with self.assertRaises(ValueError, msg=str(bad)):
                 self.stage(**bad)
         for change in (lambda s: s["systems"][0].pop("scope"), lambda s: s["systems"][0]["collections"][0].update(kind="Nope"),

@@ -17,6 +17,7 @@ import webbrowser
 from engine import ROOT, build, ingest, node
 import access
 import intake
+from briefs import mask
 import notion
 import schedule
 import stack
@@ -486,7 +487,8 @@ def run(command, apply=False, launch=False, *, target=None, scheduled=False, app
     access.resolve(data,given,cfg)
     resolved={n["id"]:n["access"] for n in data}
     if command=="sync":
-        if apply and issues:
+        # A secret in an inbox file is already left out, so it is a reminder and not a reason to stop.
+        if apply and [i for i in issues if " holds a secret (" not in i]:
             raise ValueError("Resolve import warnings before syncing. Run kit.py run to inspect report.md.")
         if approved and approval_state()!=approved:
             raise ValueError("Inputs changed during review. Run Start again.")
@@ -513,7 +515,7 @@ def run(command, apply=False, launch=False, *, target=None, scheduled=False, app
             if r:
                 n.update(origin=n["url"],url=r["url"])
                 if r.get("notes"):
-                    n["body"]+="\n\nTeam notes\n"+r["notes"]
+                    n["body"]+="\n\nTeam notes\n"+mask(r["notes"])[0]
     if demo and target and not remote and not public:
         urls=updates.read(PREVIEW/"links.json")
         for n in data:
@@ -688,8 +690,9 @@ def show_intake(source, args):
         for row in rows:
             intake.stage(PRIVATE,row,levels)
     if args.approve:
-        added,skipped=intake.approve(PRIVATE,cfg)
+        added,skipped=intake.approve(PRIVATE,cfg,lower=[k.strip() for k in args.lower.split(",") if k.strip()])
         print(f"Approved {added} records."+(f" Kept your own entry for {len(skipped)} contacts." if skipped else ""))
+        print("\n".join(stack.withheld(PRIVATE)))
         return True
     print(intake.report(PRIVATE))
     print("To add them, run python3 kit.py intake --approve")
@@ -1034,6 +1037,10 @@ def doctor():
     problem=last.get("refresh_error") or last.get("review_error")
     checks.append((not problem,f"The last update failed ({problem}). Run kit.py update to see why." if problem else
                    "Background updates are on." if schedule.installed() else "Background updates are off. Turn them on with kit.py auto on."))
+    left=len(updates.read(PRIVATE/stack.SECRETS))
+    if left:
+        checks.append((False,f"Secrets were left out of {left} records. Clean the originals and share what is needed yourself, in a password manager. "
+                             "The list is in kit.py intake."))
     waiting=len(intake.pending(PRIVATE))
     if waiting:
         checks.append((False,f"{waiting} records from agents wait for approval. Run kit.py intake."))
@@ -1105,6 +1112,7 @@ def main():
     parser.add_argument("--level",help="Access level for access, share, agent or sync --apply")
     parser.add_argument("--remove",action="store_true",help="Take a person off the access list")
     parser.add_argument("--approve",action="store_true",help="Add staged intake records, or approve the scope in stack.json")
+    parser.add_argument("--lower",default="",metavar="KEYS",help="With intake --approve: records the admin agrees to open to a wider level")
     parser.add_argument("--through",default="",help="Moment a system was read up to, such as 2026-01-31T09:00:00Z (collected)")
     parser.add_argument("--by",help="Person who read the original (verify)")
     parser.add_argument("--on",default="",help="Check date, YYYY-MM-DD (verify)")

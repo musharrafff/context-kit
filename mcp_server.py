@@ -21,6 +21,8 @@ HERE = Path(__file__).resolve().parent
 VERSIONS = ("2025-06-18", "2025-03-26", "2024-11-05")
 TEXT = {"type": "string"}
 COMMON = set("about anything does from have into that their them there they this what when where which with would your".split())
+PAGE = 6000
+CODE = re.compile(r"[A-Za-z][A-Za-z0-9]*-\d+")
 COUNT = {"type": "integer", "minimum": 1, "maximum": 50}
 
 
@@ -43,7 +45,8 @@ TOOLS = [
           "limit": COUNT}),
     tool("brief", "Cited brief for one account, topic or work item: handoff, evidence excerpts, related work in other tools, conflicts, gaps and an open question.",
          {"key": TEXT}, ["key"]),
-    tool("record", "One record in full, with why each connection exists.", {"key": TEXT}, ["key"]),
+    tool("record", "One record in full, with why each connection exists. Long text comes in pages. Read them all before saying what a record does not contain.",
+         {"key": TEXT, "page": {"type": "integer", "minimum": 1}}, ["key"]),
     tool("verification", "Who checked a record, when, and with what result. Without a key, the records that need a check.",
          {"key": TEXT, "limit": COUNT}),
 ]
@@ -91,7 +94,9 @@ class Server:
         out["check"] = row.get("review_state", "Unknown")
         for k in ("team", "owner", "stage", "priority", "due", "next_step", "access", "system"):
             if row.get(k):
-                out[k] = briefs.clip(briefs.clean(row[k]), 180)
+                out[k] = briefs.clip(briefs.field(row, k), 180)
+        if CODE.fullmatch(str(row.get("ref") or "")):
+            out["ref"] = row["ref"]
         return out
 
     def get(self, rows, key):
@@ -116,22 +121,24 @@ class Server:
 
     def search(self, graph, rows, args):
         words = re.findall(r"[\w@.-]+", str(args.get("query", "")).casefold())
+        asked = dict(args, owner=briefs.owner(args.get("owner") or ""))
         found, near = [], []
         for r in rows.values():
-            if any(args.get(a) and str(args[a]).casefold() != str(r.get(k, "")).casefold()
+            who, ref = briefs.owner(r.get("owner")), str(r.get("ref") or "").casefold()
+            if any(asked.get(a) and str(asked[a]).casefold() != (who if a == "owner" else str(r.get(k, ""))).casefold()
                    for a, k in (("kind", "kind"), ("team", "team"), ("owner", "owner"), ("check", "review_state"), ("system", "system"))):
                 continue
             title = r["title"].casefold()
-            text = " ".join(str(r.get(k, "")) for k in ("id", "title", "body", "status", "team", "owner", "stage", "next_step")).casefold()
+            text = " ".join(str(r.get(k, "")) for k in ("id", "ref", "title", "body", "status", "team", "owner", "stage", "next_step")).casefold() + " " + who.casefold()
             if all(w in text for w in words):
-                found.append((-sum(w in title for w in words), -len(r["links"]), r["title"], r))
+                found.append((ref not in words, -sum(w in title for w in words), -len(r["links"]), r["title"], r))
             else:
                 hits = [w for w in words if len(w) > 3 and w not in COMMON and w in text]
                 if hits:
-                    near.append((-len(hits), -sum(w in title for w in hits), r["title"], r))
+                    near.append((ref not in words, -len(hits), -sum(w in title for w in hits), r["title"], r))
         partial = not found and bool(near)
-        found = sorted(found or near, key=lambda x: x[:3])
-        out = dict(total=len(found), records=[self.line(x[3]) for x in found[:args.get("limit", 15)]])
+        found = sorted(found or near, key=lambda x: x[:4])
+        out = dict(total=len(found), records=[self.line(x[4]) for x in found[:args.get("limit", 15)]])
         if partial:
             out["partial"] = "No record holds every word. These hold some of them, best first. Search again with one or two names."
         return out
@@ -150,8 +157,9 @@ class Server:
         if not isinstance(text, str) or not 10 <= len(text.strip()) <= 4000 or "\0" in text:
             raise ValueError("text needs 10 to 4000 characters.")
         note = dict(title=line("title", 115), text=text.strip(), by=line("by", 100), on=date.today().isoformat())
-        if briefs.SECRET.search(note["title"] + "\n" + note["text"]):
-            raise ValueError("This looks like it holds a password or key. Remove that part.")
+        if briefs.mask(note["title"] + "\n" + note["text"])[1]:
+            raise ValueError("This holds a password or key. Leave it out. Context Kit never stores them, so do not reword it. "
+                             "Tell the person you work for to share it themselves in a password manager.")
         keys = args.get("keys")
         if not isinstance(keys, list) or not 1 <= len(keys) <= 6:
             raise ValueError("Give 1 to 6 keys of the records this is about.")
@@ -178,7 +186,19 @@ class Server:
             why = row.get("why", {}).get(other["id"]) or other.get("why", {}).get(row["id"]) or ""
             links.append(dict(key=other["id"], kind=other["kind"], title=briefs.clean(other["title"]), why=briefs.clean(why)))
         body = "\n".join(briefs.clean(x) for x in row["body"].partition("\n\nTeam notes\n")[0].splitlines())
-        return dict(self.line(row), text=briefs.clip(body, 6000), connections=links[:60], history=self.history(row))
+        pages = [""]
+        for piece in re.findall(r"[^\n]*\n|[^\n]+", body):
+            for part in (piece[i:i + PAGE] for i in range(0, len(piece), PAGE)):
+                if pages[-1] and len(pages[-1]) + len(part) > PAGE:
+                    pages.append("")
+                pages[-1] += part
+        page = args.get("page", 1)
+        if type(page) is not int or not 1 <= page <= len(pages):
+            raise ValueError(f"page must be 1 to {len(pages)}.")
+        out = dict(self.line(row), text=pages[page - 1].removesuffix("\n") if page < len(pages) else pages[-1], pages=len(pages))
+        if page < len(pages):
+            out["more"] = f"This text continues. Call record with page {page + 1}."
+        return dict(out, connections=links[:60], history=self.history(row))
 
     def history(self, row):
         return [{k: briefs.clean(e.get(k, "")) for k in ("on", "result", "by", "note")} for e in row.get("history", [])]
@@ -203,7 +223,14 @@ class Server:
             import intake
             folder, levels = self.intake
             key = intake.stage(folder, args.get("record"), levels)
-            return dict(staged=key, waiting=len(intake.pending(folder)), next="Ask the user to review with python3 kit.py intake")
+            import stack
+            out = dict(staged=key, waiting=len(intake.pending(folder)), next="Ask the user to review with python3 kit.py intake")
+            if left := stack.read(folder / stack.SECRETS, {}).get(key):
+                out["secrets_removed"] = (f"Left out: {', '.join(left['found'])}. Tell the admin which record this was, without the value. "
+                                          "Never add, reword or pass on a secret. The admin does that by hand, in a password manager.")
+            if asked := intake.pending(folder)[key].get("asked"):
+                out["level_kept"] = f"This record is already more restricted than {asked}. Only the admin can open it up."
+            return out
         if name in ("collection_plan", "finish_collection"):
             import stack
             folder = self.intake[0]

@@ -14,6 +14,11 @@ NOTES = ("Source", "Meeting")  # What people said or wrote. Topics, checks and d
 EVIDENCE = ("Account", "Contact", *NOTES)
 
 
+# "Project Team" is not a codename.
+ORDINARY = set("team plan planning board management launch website redesign migration onboarding support sales marketing product engineering "
+               "finance legal security research review update roadmap budget hiring pricing leadership customer customers platform mobile data".split())
+
+
 def original(n):
     """Came from a file, a person or one of the company's tools, not from Context Kit."""
     return n["kind"] in EVIDENCE or n["id"].startswith(("item-", "notion-"))
@@ -94,6 +99,21 @@ def resolve(rows, given, cfg):
                     o = by_id.get(other)
                     if o and o["kind"] in parents and rank(o["access"]) > rank(n["access"]):
                         n["access"] = o["access"]
+    # The same goes for restricted work, such as a project nobody should know about yet.
+    hidden = [n for n in rows if n["id"].startswith(("item-", "notion-")) and n["kind"] not in EVIDENCE and rank(n["access"]) > rank(opts["default"])]
+    told = {o["id"]: (rank(o["access"]), names) for o in hidden if (names := _names(o)) is not None}
+    linked = {}
+    for o in hidden:
+        for i in o["links"]:
+            linked[i] = max(linked.get(i, 0), rank(o["access"]))
+    for n in rows if hidden else ():
+        if not (n["kind"] in NOTES or n["id"].startswith(("item-", "notion-"))):
+            continue
+        text = n["title"] + "\n" + n["body"]
+        found = [told[i][0] for i in n["links"] if i in told] + [r for r, name in told.values() if name and name.search(text)]
+        if n["kind"] not in NOTES:
+            found.append(linked.get(n["id"], 0))
+        n["access"] = levels[max([rank(n["access"]), *found])]
     # Topics first, then briefs and tasks that build on them.
     for kinds in (("Topic",), ("Brief", "Task")):
         for n in rows:
@@ -103,6 +123,20 @@ def resolve(rows, given, cfg):
                     seen = [opts["default"]]
                 n["access"] = max([n["access"], *seen], key=rank)
     return rows
+
+
+def _names(n):
+    """How others would mention this work: its code, its title, or the codename in "Project Juniper"."""
+    title = n["title"].strip()
+    code = re.match(r"(?i)(?:project|operation|codename|initiative)\s*:?\s+(\w{4,})$", title)
+    names = [title] if len(title.split()) > 1 and len(title) >= 10 else []
+    if code and code[1].casefold() not in ORDINARY:
+        names.append(code[1])
+    elif code:
+        names = []
+    if re.fullmatch(r"[A-Za-z][A-Za-z0-9]*-\d+", str(n.get("ref") or "")):
+        names.append(n["ref"])
+    return re.compile(r"(?i)(?<!\w)(?:" + "|".join(map(re.escape, names)) + r")(?!\w)") if names else ""
 
 
 def allowed(rows, level, cfg):

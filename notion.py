@@ -7,6 +7,7 @@ import time
 import uuid
 import access
 import verify
+from briefs import mask
 import workspace
 from pathlib import Path
 from urllib.error import HTTPError, URLError
@@ -680,7 +681,7 @@ def sync(nodes, folder, company, apply=False, home=None, options=None, edits=Non
             continue
         if item["title"]:
             if item["notes"]:
-                item["body"] += "\n\nTeam notes\n" + item["notes"]
+                item["body"] += "\n\nTeam notes\n" + mask(item["notes"])[0]
             result.append({**inputs.get(key, {}), **item})
     if mirror is not None:
         base = state.get("mirror", {})
