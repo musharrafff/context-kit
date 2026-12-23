@@ -5,6 +5,7 @@ import re
 from datetime import date, timedelta
 import access
 import home
+from briefs import mask, owner
 import stack
 import workspace
 from pathlib import Path
@@ -46,6 +47,8 @@ def assignments(row, where, issues, prefix=""):
                                      if row.get(prefix+norm(k))})
         if bool(fields.get("verified_by")) != bool(fields.get("verified_on")):
             raise ValueError("Supply both Verified by and Verified on.")
+        if fields.get("owner"):
+            fields["owner"] = owner(fields["owner"])
         return fields
     except ValueError as error:
         issues.append(f"{where} {prefix or 'source'} assignment skipped. {error}")
@@ -54,7 +57,7 @@ def assignments(row, where, issues, prefix=""):
 
 def ingest(inbox, cfg, demo=False):
     nodes, issues, paths, marks = {}, [], {}, {}
-    levels = access.options(cfg)["levels"]
+    levels = access.names(cfg)
     def mark(ident, names, where):
         """Remember access levels. An unknown name is reported and treated as the most restricted."""
         names = [n for n in names if n]
@@ -62,6 +65,12 @@ def ingest(inbox, cfg, demo=False):
             if not access.find(name, levels):
                 issues.append(f"{where} uses the access level \"{name[:40]}\". Use one of: {', '.join(levels)}.")
         marks.setdefault(ident, []).extend(names)
+    def safe(text, where):
+        """Leave out credentials, also from files a person dropped here. The value is never repeated."""
+        text, kinds = mask(text)
+        if kinds:
+            issues.append(f"{where} holds a secret ({', '.join(kinds)}). It was left out. Take it out of the file and keep it in a password manager.")
+        return text
     def add(n, path):
         old = nodes.get(n["id"])
         if old and n["kind"]=="Account":
@@ -103,7 +112,7 @@ def ingest(inbox, cfg, demo=False):
                 if not context:
                     issues.append(f"{where} needs source text in addition to assignment fields.")
                     continue
-                source=node("Source",key("source",f"{shown}/row/{rid}"),title[:115],context)
+                source=node("Source",key("source",f"{shown}/row/{rid}"),safe(title,where)[:115],safe(context,where))
                 source.update(assignments(row,where,issues))
                 mark(source["id"],[access.declared(rel,"",levels)[0],row.get("access")],where)
                 add(source,where)
@@ -145,7 +154,7 @@ def ingest(inbox, cfg, demo=False):
         if not text:
             issues.append(f"Empty file {shown}")
             continue
-        level, text, unknown = access.declared(rel, text, levels)
+        level, text, unknown = access.declared(rel, safe(text, shown), levels)
         if not text:
             issues.append(f"Empty file {shown}")
             continue
@@ -314,4 +323,8 @@ def build(nodes, cfg, remote=()):
         merge(task)
     for s in sources + items:
         s.pop("_accounts",None)
+    for n in nodes.values():  # Last check, so text typed in Notion is covered too.
+        for field in ("title", "body", "next_step"):
+            if n.get(field):
+                n[field] = mask(n[field])[0]
     return list(nodes.values())

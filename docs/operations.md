@@ -61,6 +61,13 @@ A record gets the strictest level that applies to it: its inbox folder, an `Acce
 
 Run `python3 kit.py share`, open each folder in private/shared and read it as that audience would. Then connect a Notion page per level with `sync --apply --level`. Keep those pages in separate places. A page inside another inherits its audience, and Context Kit refuses that layout when it can see it.
 
+**Departments.** `python3 kit.py departments "HR" --note "why"` asks for one and changes nothing. `departments --approve` decides on each request and works only in a terminal with a person typing. `departments "HR" --remove` takes one away: its records become Admin only, never visible to more people. After that, unshare and delete its Notion page and shared folder.
+
+- A department sees every record up to the default level, plus its own. The top level sees them only if you said so.
+- When two departments restrict the same record, or a department and a level above the default do, no copy has it. It stays in the full workspace as Admin only, and `python3 kit.py access` counts these.
+- One person can hold a level and departments: `python3 kit.py access "name" --level "Leadership, HR"`. Share both pages with them.
+- Whoever can open the private folder or the main Notion database sees every department. The terminal check stops an agent from adding one by accident or on its own idea. It is not a lock against a program that imitates a person typing.
+
 What moves between the main database and a level database:
 
 - Team, Owner, Stage, Priority, Due, Next step, Verified by, Verified on and task Status go both ways. If both sides changed, the main database wins.

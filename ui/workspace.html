@@ -234,7 +234,7 @@ const titles={team:'Team',owner:'Owner',stage:'Stage',priority:'Priority',due:'D
 function inspect(n){
  historyStack.push(n);$('#previous').hidden=historyStack.length<2;
  const pane=$('#detail'),title=element('h2',n.title);title.id='title';
- pane.replaceChildren(element('p',n.kind+' / '+n.status+(n.access?' / Visible to '+n.access+(graph.levels.indexOf(n.access)<graph.levels.length-1?' and up':''):''),'muted'),title,element('p',n.id,'key'));
+ pane.replaceChildren(element('p',n.kind+' / '+n.status+(n.access?' / Visible to '+n.access+((graph.reach||{})[n.access]||''):''),'muted'),title,element('p',n.id,'key'));
  const actions=element('div','','actions');
  actions.append(route(link('Locate on map ↗',mapUrl),n.id));
  for(const u of new Set([n.url,n.origin]))if(/^https?:\/\//i.test(u))actions.append(link(/https:\/\/([\w-]+\.)*notion\.(so|com|site)\//i.test(u)?(u!==n.url?'Open original in Notion ↗':'Open in Notion ↗'):'Open source ↗',u));

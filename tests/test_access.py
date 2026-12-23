@@ -312,7 +312,7 @@ class AgentTests(Workspace):
     def test_intake_waits_for_approval_and_updates_in_place(self):
         levels = access.DEFAULTS["levels"]
         kit.run("run")
-        for bad in (dict(text="api_key: abc"), dict(date="6 Jan"), dict(system="../x\n"), dict(access="Boss"), dict(extra="1")):
+        for bad in (dict(date="6 Jan"), dict(system="../x\n"), dict(access="Boss"), dict(extra="1")):
             with self.assertRaises(ValueError):
                 intake.stage(self.folder, self.record(**bad), levels)
         intake.stage(self.folder, self.record(), levels)

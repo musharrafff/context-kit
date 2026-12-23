@@ -116,6 +116,12 @@ There are three levels to start with: Everyone, Team and Leadership. Rename them
 4. **Keep the list of people.** `python3 kit.py access "kim@example.com" --level Team` records who has what and prints a checklist of folders and pages to share.
 5. **Share with groups, not people.** Make one Notion group per level and share each page with its group, or put it in a teamspace that has the same members. A new hire joins the group and has the right page. Someone who leaves loses it.
 
+**Departments, if you need them.** Levels stack, so Leadership sees all of Team. If HR and Sales must not see each other's records, add departments. Your agent can ask for one, but only you can add it, by typing its name in your own terminal with `python3 kit.py departments --approve`. Each department gets its own copy and Notion page with Team's records plus its own. You decide whether Leadership sees them too. Leave this out and nothing changes.
+
+**Passwords and keys stay out.** The kit removes the ones it recognizes from every record before saving it, keeps the rest, and tells the admin which record to clean up. Agents may not add them. If someone needs one, share it yourself in a password manager. No filter recognizes everything, so replace any secret that was pasted into a tool.
+
+**Records never open up on their own.** Reading one again never shows it to more people. Only the admin can, with `kit.py intake --approve --lower KEY`.
+
 You do the sharing itself in Notion and your file storage. Context Kit prepares separate copies and never changes who has access. A filter or view is not a permission, which is why each level gets its own copy.
 
 ## Verification
