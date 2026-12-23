@@ -290,7 +290,7 @@ def main():
         settings = HERE / "private" / "settings.json"
         if args.demo or not settings.exists():
             parser.error("Set up a company first. The demo does not accept records.")
-        intake = (HERE / "private", access.options(json.loads(settings.read_text(encoding="utf-8")))["levels"])
+        intake = (HERE / "private", access.names(json.loads(settings.read_text(encoding="utf-8"))))
     if args.notes and (args.demo or not (path.parent / "AGENTS.md").is_file()):
         parser.error("--notes works with a shared copy, such as private/shared/team/graph.json.")
     server = Server(path, intake, path.parent / "agent" / "notes" if args.notes else None)

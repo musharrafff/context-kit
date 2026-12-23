@@ -95,7 +95,7 @@ def validate(data, cfg):
     systems = data.get("systems")
     if not isinstance(systems, list) or not systems:
         raise ValueError("List at least one system.")
-    seen, levels = set(), access.options(cfg)["levels"]
+    seen, levels = set(), access.names(cfg)
     allowed = {*types(cfg), "Source", "Contact"}
     for s in systems:
         if not isinstance(s, dict) or s.keys() - {"name", "role", "reader", "scope", "every_hours", "collections"}:
@@ -202,16 +202,15 @@ def withheld(folder):
 
 
 def level(folder, record, levels):
-    """(default, least) level the approved stack gives this kind of record. Empty when it says nothing."""
+    """Level for a record, given what it says itself and what the admin approved for that tool.
+    One tool can hold open and restricted folders. An agent that does not say which gets the strictest."""
     system = next((s for s in (read(folder / "stack.json") or {}).get("systems", []) if access.slug(s["name"]) == access.slug(record["system"])), None)
     kind = record.get("type") or record["kind"].title()
     found = [c for c in system["collections"] if c.get("kind") == kind] or system["collections"] if system else []
-    named = [c.get("access", "") for c in found]
-    ranks = [levels.index(v) for v in (access.find(n, levels) for n in named) if v]
-    if not ranks:
-        return "", ""
-    # One tool can hold open and restricted folders. An agent that does not say which gets the strictest.
-    return levels[max(ranks)], levels[min(ranks)] if all(named) else ""
+    named = [c["access"] for c in found if c.get("access")]
+    if not named or record["access"] and len(named) < len(found):
+        return record["access"]
+    return access.settled(record["access"], named, levels)
 
 
 def uses_notion(folder):
@@ -428,7 +427,7 @@ def ident(row):
 def merge(nodes, folder, cfg, paths=None, demo=False):
     """Add records from the company's tools to the imported ones. Returns how many links lead nowhere yet."""
     known, table, found = types(cfg), kinds(cfg), rows(folder)
-    levels = access.options(cfg)["levels"]
+    levels = access.names(cfg)
     index = dict(read(folder / "refs.json", {}))
     index.update({ref(r["system"], r["external_id"]): ident(r) for r in found})
     dangling = 0

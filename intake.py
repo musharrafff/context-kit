@@ -108,9 +108,7 @@ def current(folder, record):
 def settle(folder, record, levels):
     """Reading a record again may restrict it, never open it up. A lower level is a request to the admin."""
     asked = record["access"]
-    given = asked or stack.level(folder, record, levels)[0]
-    held = access.strictest([*current(folder, record), stack.level(folder, record, levels)[1]], levels)
-    record["access"] = access.strictest([given, held], levels)
+    record["access"] = access.strictest([stack.level(folder, record, levels), *current(folder, record)], levels)
     record.pop("asked", None)
     if asked and record["access"] != asked:
         record["asked"] = asked
@@ -188,7 +186,7 @@ def approve(folder, cfg, systems=None, lower=()):
         book = {row["email"]: row for _, row in records(inbox / CONTACTS)}
     if unknown := set(lower) - {k for k, r in rows.items() if r.get("asked")}:
         raise ValueError("Not waiting for a lower level: " + ", ".join(sorted(unknown)))
-    levels = access.options(cfg)["levels"]
+    levels = access.names(cfg)
     added, skipped, refs = 0, [], stack.read(folder / "refs.json", {})
     for key, r in rows.items():
         asked = r.pop("asked", "")

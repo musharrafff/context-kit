@@ -1,4 +1,5 @@
 """Who may see what. Levels are ordered from widest to most restricted.
+Departments are optional and stand beside each other: each sees the default level plus its own records.
 
 A copy for a level is rebuilt from the records that level may see, so topics,
 briefs and tasks never quote or count anything above it. Context Kit prepares the
@@ -9,7 +10,8 @@ from datetime import datetime, timezone
 import json
 import re
 
-DEFAULTS = {"levels": ["Everyone", "Team", "Leadership"], "default": "Team", "rules": []}
+DEFAULTS = {"levels": ["Everyone", "Team", "Leadership"], "default": "Team", "rules": [], "departments": {}}
+ADMIN = "Admin only"  # Restricted by two groups at once, or by a department that is gone. In no copy.
 NOTES = ("Source", "Meeting")  # What people said or wrote. Topics, checks and decisions come from these.
 EVIDENCE = ("Account", "Contact", *NOTES)
 
@@ -31,7 +33,7 @@ def slug(level):
 def options(cfg):
     prefs = cfg.get("access", {})
     if not isinstance(prefs, dict) or prefs.keys() - DEFAULTS.keys():
-        raise ValueError("Check access settings. Use levels, default and rules.")
+        raise ValueError("Check access settings. Use levels, default, rules and departments.")
     result = {**DEFAULTS, **prefs}
     levels = result["levels"]
     if (not isinstance(levels, list) or not 1 <= len(levels) <= 8
@@ -40,56 +42,126 @@ def options(cfg):
         raise ValueError("access.levels needs 1 to 8 unique short names, widest audience first.")
     if result["default"] not in levels:
         raise ValueError("access.default must be one of access.levels.")
+    departments = result["departments"]
+    if not isinstance(departments, dict) or len(departments) > 20 or not all(
+            v.strip() == v and 0 < len(v) <= 40 and "," not in v and slug(v) and isinstance(d, dict)
+            and not d.keys() - {"top", "retired"} and all(type(x) is bool for x in d.values()) for v, d in departments.items()):
+        raise ValueError("access.departments holds up to 20 short names. Add one with kit.py departments.")
+    if departments and len({slug(v) for v in (*levels, *departments, ADMIN)}) != len(levels) + len(departments) + 1:
+        raise ValueError(f"Levels and departments need different names, and {ADMIN} is taken.")
+    if result["default"] == levels[-1] and any(d.get("top") for d in departments.values()):
+        raise ValueError("A department opens to the top level only when that level is above access.default.")
     if not isinstance(result["rules"], list):
         raise ValueError("access.rules must be a list.")
     for rule in result["rules"]:
-        if (not isinstance(rule, dict) or rule.keys() - {"level", "kind", "match"} or rule.get("level") not in levels
+        if (not isinstance(rule, dict) or rule.keys() - {"level", "kind", "match"} or rule.get("level") not in (*levels, *departments)
                 or not (rule.get("kind") or rule.get("match"))
                 or not isinstance(rule.get("match", []), list)
                 or not all(isinstance(w, str) and w.strip() for w in rule.get("match", []))):
-            raise ValueError("Each access rule needs a known level plus a kind or a list of match words.")
+            raise ValueError("Each access rule needs a known level or department plus a kind or a list of match words.")
     return result
 
 
+class Names(list):
+    """Every access name a record can have. views says which copies show it."""
+    views = {}
+    gone = ()  # Removed departments. Their folders and labels still restrict.
+
+
+def _views(names):
+    return getattr(names, "views", None) or {v: frozenset(names[i:]) for i, v in enumerate(names)}
+
+
+def names(cfg):
+    """Without departments this is the plain list of levels."""
+    opts = options(cfg)
+    levels, departments = opts["levels"], opts["departments"]
+    if not departments:
+        return list(levels)
+    active = [v for v in departments if not departments[v].get("retired")]
+    out = Names([*levels, *active, ADMIN])
+    out.gone = [v for v in departments if v not in active]
+    shared = levels.index(opts["default"])
+    out.views = {v: frozenset([*levels[i:], *(active if i <= shared else ())]) for i, v in enumerate(levels)}
+    out.views.update({v: frozenset([v, *(levels[-1:] if departments[v].get("top") else ())]) for v in active})
+    out.views[ADMIN] = frozenset()
+    return out
+
+
+def copies(cfg):
+    """Every audience that gets its own copy."""
+    return [v for v in names(cfg) if v != ADMIN or not options(cfg)["departments"]]
+
+
+def visible(name, copy, cfg):
+    return copy in _views(names(cfg)).get(name, ())
+
+
+def contains(copy, other, cfg):
+    """Whether everything in the other copy may also be seen by this one."""
+    return all(copy in seen for seen in _views(names(cfg)).values() if other in seen)
+
+
 def find(name, levels):
-    return next((v for v in levels if v.casefold() == name.strip().casefold()), None)
+    name = name.strip().casefold()
+    if name in (v.casefold() for v in getattr(levels, "gone", ())):
+        return ADMIN
+    return next((v for v in levels if v.casefold() == name), None)
 
 
-def strictest(names, levels):
-    """The most restricted of the given levels. A name nobody configured counts as the top level."""
-    ranks = [levels.index(find(n, levels)) if find(n, levels) else len(levels) - 1 for n in names if n and n.strip()]
-    return levels[max(ranks)] if ranks else ""
+def strictest(given, levels):
+    """The level only people allowed by every one of the given names may see.
+    A name nobody configured counts as the most restricted one."""
+    views = _views(levels)
+    seen = [views[find(n, levels) or levels[-1]] for n in given if n and n.strip()]
+    if not seen:
+        return ""
+    both = frozenset.intersection(*seen)
+    return next((v for v in levels if views[v] == both), levels[-1])
+
+
+def settled(asked, options, levels):
+    """The level of a record from a place with these levels. Unstated means the strictest of them.
+    A stated one holds only if the place has it, or something wider."""
+    views = _views(levels)
+    if not asked:
+        return strictest(options, levels)
+    union = frozenset().union(*(views[find(n, levels) or levels[-1]] for n in options))
+    if views[find(asked, levels) or levels[-1]] <= union:
+        return asked
+    floor = next((v for v in levels if views[v] == union), "")
+    return strictest([asked, floor] if floor else options, levels)
 
 
 def declared(rel, text, levels):
     """Read a level from the folder name and from an 'Access: Level' line near the top of a note."""
-    names = [v for part in rel.parts[:-1] if (v := find(part, levels))]
+    said = [v for part in rel.parts[:-1] if (v := find(part, levels))]
     lines = text.splitlines()
     for i, line in enumerate(lines[:8]):
         m = re.fullmatch(r"\s*access\s*:\s*(.+?)\s*", line, re.I)
         if m:
-            names.append(m[1])
+            said.append(m[1])
             text = "\n".join(lines[:i] + lines[i + 1:]).strip()
             break
-    unknown = next((n for n in names if not find(n, levels)), None)
-    return strictest(names, levels), text, unknown
+    unknown = next((n for n in said if not find(n, levels)), None)
+    return strictest(said, levels), text, unknown
 
 
 def resolve(rows, given, cfg):
     """Set the effective level on every row. Signals only ever restrict, never loosen."""
     opts = options(cfg)
-    levels = opts["levels"]
-    rank = levels.index
+    levels, known = opts["levels"], names(cfg)
+    tight = lambda *given: strictest(given, known)
     by_id = {n["id"]: n for n in rows}
     for n in rows:
-        names = [given.get(n["id"], ""), n.get("access", "")]
+        said = [given.get(n["id"], ""), n.get("access", "")]
         for rule in opts["rules"]:
             text = (n["title"] + "\n" + n["body"]).casefold()
             if (not rule.get("kind") or rule["kind"] == n["kind"]) and (
                     not rule.get("match") or any(re.search(r"(?<!\w)" + re.escape(w.casefold()) + r"(?!\w)", text)
                                                  for w in rule["match"])):
-                names.append(rule["level"])
-        explicit = strictest(names, levels)
+                said.append(rule["level"])
+        explicit = strictest(said, known)
         n["access"] = explicit or (opts["default"] if n["kind"] in EVIDENCE or n["id"].startswith("item-") else levels[0])
     # A person at a restricted company, or a note naming either, would give the company away.
     for kind, parents in (("Contact", ("Account",)), ("Source", ("Account", "Contact")), ("Meeting", ("Account", "Contact")), ("item", ("Account", "Contact"))):
@@ -97,31 +169,30 @@ def resolve(rows, given, cfg):
             if n["id"].startswith("item-") if kind == "item" else n["kind"] == kind:
                 for other in n["links"]:
                     o = by_id.get(other)
-                    if o and o["kind"] in parents and rank(o["access"]) > rank(n["access"]):
-                        n["access"] = o["access"]
+                    if o and o["kind"] in parents:
+                        n["access"] = tight(n["access"], o["access"])
     # The same goes for restricted work, such as a project nobody should know about yet.
-    hidden = [n for n in rows if n["id"].startswith(("item-", "notion-")) and n["kind"] not in EVIDENCE and rank(n["access"]) > rank(opts["default"])]
-    told = {o["id"]: (rank(o["access"]), names) for o in hidden if (names := _names(o)) is not None}
+    hidden = [n for n in rows if n["id"].startswith(("item-", "notion-")) and n["kind"] not in EVIDENCE
+              and tight(n["access"], opts["default"]) != opts["default"]]
+    told = {o["id"]: (o["access"], _names(o)) for o in hidden}
     linked = {}
     for o in hidden:
         for i in o["links"]:
-            linked[i] = max(linked.get(i, 0), rank(o["access"]))
+            linked[i] = tight(linked.get(i, ""), o["access"])
     for n in rows if hidden else ():
         if not (n["kind"] in NOTES or n["id"].startswith(("item-", "notion-"))):
             continue
         text = n["title"] + "\n" + n["body"]
-        found = [told[i][0] for i in n["links"] if i in told] + [r for r, name in told.values() if name and name.search(text)]
+        found = [told[i][0] for i in n["links"] if i in told] + [level for level, name in told.values() if name and name.search(text)]
         if n["kind"] not in NOTES:
-            found.append(linked.get(n["id"], 0))
-        n["access"] = levels[max([rank(n["access"]), *found])]
+            found.append(linked.get(n["id"], ""))
+        n["access"] = tight(n["access"], *found)
     # Topics first, then briefs and tasks that build on them.
     for kinds in (("Topic",), ("Brief", "Task")):
         for n in rows:
             if n["kind"] in kinds and not n["id"].startswith("item-"):
                 seen = [by_id[i]["access"] for i in n["links"] if i in by_id]
-                if not seen and rank(n["access"]) < rank(opts["default"]):
-                    seen = [opts["default"]]
-                n["access"] = max([n["access"], *seen], key=rank)
+                n["access"] = tight(n["access"], *(seen or [opts["default"]]))
     return rows
 
 
@@ -129,20 +200,19 @@ def _names(n):
     """How others would mention this work: its code, its title, or the codename in "Project Juniper"."""
     title = n["title"].strip()
     code = re.match(r"(?i)(?:project|operation|codename|initiative)\s*:?\s+(\w{4,})$", title)
-    names = [title] if len(title.split()) > 1 and len(title) >= 10 else []
+    words = [title] if len(title.split()) > 1 and len(title) >= 10 else []
     if code and code[1].casefold() not in ORDINARY:
-        names.append(code[1])
+        words.append(code[1])
     elif code:
-        names = []
+        words = []
     if re.fullmatch(r"[A-Za-z][A-Za-z0-9]*-\d+", str(n.get("ref") or "")):
-        names.append(n["ref"])
-    return re.compile(r"(?i)(?<!\w)(?:" + "|".join(map(re.escape, names)) + r")(?!\w)") if names else ""
+        words.append(n["ref"])
+    return re.compile(r"(?i)(?<!\w)(?:" + "|".join(map(re.escape, words)) + r")(?!\w)") if words else ""
 
 
 def allowed(rows, level, cfg):
-    levels = options(cfg)["levels"]
-    top = levels.index(level)
-    return {n["id"] for n in rows if levels.index(n["access"]) <= top}
+    views = _views(names(cfg))
+    return {n["id"] for n in rows if level in views[n["access"]]}
 
 
 def prune(rows):
@@ -164,21 +234,29 @@ def people(folder):
     return json.loads(path.read_text(encoding="utf-8")).get("people", {}) if path.exists() else {}
 
 
+def person_level(level, cfg):
+    known, levels = copies(cfg), options(cfg)["levels"]
+    held = [find(v, known) for v in level.split(",")]
+    if not all(held) or sum(v in levels for v in held) > 1 or len(set(held)) != len(held):
+        raise ValueError("Choose one of these levels: " + ", ".join(levels) + (". Departments can be added after a comma: " + ", ".join(known[len(levels):]) if known[len(levels):] else ""))
+    return ", ".join(sorted(held, key=known.index))
+
+
 def grant(folder, cfg, person, level):
-    """Record a level for a person, or remove them with level=None. Keeps a dated trail."""
+    """Record a level for a person, or remove them with level=None. Keeps a dated trail.
+    Someone can hold one level and any departments, as in "Leadership, HR"."""
     person = " ".join(person.split())
     if not person or len(person) > 120:
         raise ValueError("Give a name or work email.")
-    levels = options(cfg)["levels"]
-    if level is not None and not find(level, levels):
-        raise ValueError("Choose one of these levels: " + ", ".join(levels))
+    if level is not None:
+        level = person_level(level, cfg)
     current = people(folder)
     key = next((k for k in current if k.casefold() == person.casefold()), person)
     before = current.pop(key, "")
     if level is None and not before:
         raise ValueError(f"{person} is not on the access list.")
     if level is not None:
-        current[key] = find(level, levels)
+        current[key] = level
     tmp = folder / "access.tmp"
     tmp.write_text(json.dumps({"people": current}, ensure_ascii=False, indent=2), encoding="utf-8")
     tmp.replace(folder / "access.json")
@@ -188,26 +266,50 @@ def grant(folder, cfg, person, level):
     return before, current.get(key, "")
 
 
+# Departments. An agent may ask for one. Only a person can add or remove it, because each is a new audience.
+
+def requests(folder):
+    path = folder / "departments.json"
+    return {"asked": {}, "declined": [], "confirmed": {}, **(json.loads(path.read_text(encoding="utf-8")) if path.exists() else {})}
+
+
+def record(folder, data):
+    tmp = folder / "departments.tmp"
+    tmp.write_text(json.dumps(data, ensure_ascii=False, indent=2), encoding="utf-8")
+    tmp.replace(folder / "departments.json")
+
+
+def confirmed(folder, cfg):
+    """Stop when the settings hold departments that no person confirmed."""
+    if options(cfg)["departments"] != requests(folder)["confirmed"]:
+        raise ValueError("The departments in private/settings.json are not the ones an admin confirmed. "
+                         "Put them back, then use python3 kit.py departments to ask for a change.")
+
+
 def checklist(folder, cfg, rows):
     """Markdown an admin can work through. Level names and counts only, never record text."""
-    levels = options(cfg)["levels"]
-    who = people(folder)
-    count = Counter(levels.index(n["access"]) for n in rows if n.get("access") in levels)
+    levels, views = copies(cfg), _views(names(cfg))
+    who = {p: v.split(", ") for p, v in people(folder).items()}
+    count = Counter(n["access"] for n in rows if n.get("access") in views)
+    locked = sum(n.get("access") == ADMIN and original(n) for n in rows)
     out = ["# Access checklist", "", "In Notion, keep one group per level and share each page with that group. People then join or leave the group, and the page never changes.",
            "Share folders with the people listed for that level and nobody else.",
            "Never place the page or folder of a more restricted level inside one that is shared more widely. "
            "Notion subpages inherit access from their parent.", ""]
-    for i, level in enumerate(levels):
+    for level in levels:
         target = folder / "shared" / slug(level)
         saved = folder / "notion-levels" / slug(level) / "notion.json"
         state = json.loads(saved.read_text(encoding="utf-8")) if saved.exists() else {}
-        names = sorted(p for p, v in who.items() if v == level)
-        out += [f"## {level}", "", f"- Records in the full graph this level may see: {sum(count[j] for j in range(i + 1))}",
-                "- People: " + (", ".join(names) or "none listed"),
+        held = sorted(p for p, v in who.items() if level in v)
+        out += [f"## {level}", "", f"- Records in the full graph this level may see: {sum(c for v, c in count.items() if level in views[v])}",
+                "- People: " + (", ".join(held) or "none listed"),
                 f"- Map and workspace: shared/{slug(level)}" + ("" if (target / "map.html").exists() else " (not built yet, run kit.py share)"),
                 "- Notion: " + (state.get("home_url") or state.get("url") or
                                 f'not connected. Create an empty page for this level, then run kit.py sync --apply --level "{level}"'), ""]
-    stale = sorted(v for v in who.values() if v not in levels)
+    if locked:
+        out += [f"{ADMIN}: {locked} record{'' if locked == 1 else 's'}. More than one group restricts them, or their department is gone, so no copy has them. "
+                "Give each one a single level or department if somebody needs it.", ""]
+    stale = sorted(v for held in who.values() for v in held if v not in levels)
     if stale:
         out += ["Some people hold a level that no longer exists: " + ", ".join(sorted(set(stale))) + ".", ""]
     if (folder / "shared").exists():

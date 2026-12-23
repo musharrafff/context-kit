@@ -124,6 +124,7 @@ For a useful test, change the marketing threshold from two accounts to three. Co
 | share | Build one copy per access level in private/shared. Later updates keep existing copies current. Add --demo for MakeHuman. |
 | sync --apply --level Team | Connect a separate Notion page for one level, then keep it in step. |
 | access, access "name" --level Team, --remove | Show the sharing checklist, or record who has which level. |
+| departments, departments "HR" --note "why" | Show departments, or ask for one. The admin decides with --approve or --remove, in their own terminal. |
 | verify, verify KEY --by "Name" | Show the history and check it is intact, or record a check. Add --note, --on or --dispute. |
 | intake, intake file.jsonl, intake --approve | Show, stage or approve records collected by an agent. |
 | stack, stack --approve | Show how the company's tools are mapped and how fresh each one is, or approve that scope. |

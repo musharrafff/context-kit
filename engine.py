@@ -57,7 +57,7 @@ def assignments(row, where, issues, prefix=""):
 
 def ingest(inbox, cfg, demo=False):
     nodes, issues, paths, marks = {}, [], {}, {}
-    levels = access.options(cfg)["levels"]
+    levels = access.names(cfg)
     def mark(ident, names, where):
         """Remember access levels. An unknown name is reported and treated as the most restricted."""
         names = [n for n in names if n]

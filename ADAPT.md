@@ -106,6 +106,8 @@ For `reader: notion`, `source` is the data source ID. The admin creates one Noti
 
     python3 kit.py stack
 
+If one group's records must stay hidden from another, settle that first. See "Departments are optional" in Step 7.
+
 This prints every tool, scope, record type and access level. If it prints an error or a tool is missing, your files are in the wrong place or the wrong shape. Fix that before the admin sees a plan. Then show it to the admin with a short summary of `private/discovery.md` and three choices to confirm: the scope, where the context page goes and who can open it, and what runs on a schedule. After they agree:
 
     python3 kit.py stack --approve
@@ -165,7 +167,15 @@ Set `map_style` to `sphere`, `flow`, `chord` or `mind`. You may change `ui/`, ad
 
 **Protect codenames.** Records that name or link restricted work become restricted too, by title, by code, or by the name in a title like "Project Juniper". A codename used on its own needs a rule in `private/settings.json`: `"access": {"rules": [{"level": "Leadership", "match": ["Juniper"]}]}`. Ask the admin for the list.
 
-**Match the levels to how they already share.** Look at their Notion teamspaces and groups, and at who can open each source, then propose a level for each tool, board and folder. The admin decides. Levels stack: Leadership sees everything Team sees, and Team sees everything Everyone sees. Two departments that must not see each other's records do not fit this. Put what both may see in Team, keep the rest at Leadership or leave it out, and tell the admin.
+**Match the levels to how they already share.** Look at their Notion teamspaces and groups, and at who can open each source, then propose a level for each tool, board and folder. The admin decides. Levels stack: Leadership sees everything Team sees, and Team sees everything Everyone sees. If two groups must not see each other's records, use departments below.
+
+**Departments are optional.** Most teams do not need them, and every one adds a page to keep up. Ask only when you see a reason, such as a payroll board, a private legal folder, or sources shared with one group only. Ask in one sentence, and say why: "Salary reviews sit in a board only HR can open. Should HR records stay with HR?" If the admin says no, use Leadership or leave the source out, and do not ask again. If they say yes:
+
+1. Run `python3 kit.py departments "HR" --note "why"`. This only records the request.
+2. Give the admin this to run in their own terminal: `python3 kit.py departments --approve`. It shows each request, asks them to type the name, and asks whether Leadership should see those records too. **Never run it for them, answer it for them, or edit `access.departments` yourself.** The kit stops if the settings differ from what was confirmed.
+3. Then use the name like a level: `access` in `stack.json` and on records, inbox folders, rules, `sync --apply --level HR`, `agent --level HR`. Make one Notion group and one separate page for it.
+
+A department sees everything up to Team plus its own records. A record two departments both restrict becomes Admin only, so give each record one. Label only what is sensitive: a customer labelled Sales takes its calls, contacts and issues away from everyone else.
 
 **The map is on each page.** Every publish replaces it with one drawn from that page's own records. If the upload is refused, the records still arrive and the command says why. A free Notion workspace takes files up to 5 MB. Notion keeps page history, so someone with access to it may be able to open an older map.
 

@@ -82,7 +82,7 @@ def check(cfg, agent_dir):
     stack.kinds(cfg)
     stack.names(cfg)
     automatic(cfg)
-    if (level:=factory.options(cfg)["level"]) and level not in access.options(cfg)["levels"]:
+    if (level:=factory.options(cfg)["level"]) and level not in access.copies(cfg):
         raise ValueError("factories.level must be one of access.levels, or empty.")
     for k in ("min_accounts","review_days"):
         if type(cfg[k]) is not int or not 1 <= cfg[k] <= 100000:
@@ -122,14 +122,14 @@ def render(folder, cfg, nodes, issues, paths, demo, agent_dir, *, refreshed=None
         nodes=list(nodes)
     else:
         nodes=list(nodes)+list(intelligence.suggestions(nodes,report,folder))
-    levels=access.options(cfg)["levels"]
+    levels=access.names(cfg)
     access.resolve(nodes,{},cfg)
     now=updates.stamp(time.time())
     refreshed=refreshed or now
     folder.mkdir(exist_ok=True,parents=True)
     if audience:
         # A copy holds only what its level may see, so nothing in it can rank higher.
-        levels=levels[:levels.index(audience)+1]
+        levels=[v for v in levels if access.visible(v,audience,cfg)]
         for n in nodes:
             if n["access"] not in levels:
                 n["access"]=audience
@@ -145,6 +145,14 @@ def render(folder, cfg, nodes, issues, paths, demo, agent_dir, *, refreshed=None
         changes = dict(changes, items=[i for i in changes["items"] if i["change"]!="removed"])
     plan = home.plan(nodes, cfg, changes, audience)
     systems = stack.status(EXAMPLE if demo else agent_dir.parent,nodes)
+    if audience:
+        # The name of a tool can say enough, such as a payroll system.
+        hidden={s["name"] for s in (updates.read((EXAMPLE if demo else agent_dir.parent)/"stack.json") or {}).get("systems",[])
+                if all(c.get("access") and access.strictest([c["access"]],access.names(cfg)) not in levels for c in s["collections"])}
+        systems=[s for s in systems if s["name"] not in hidden]
+    ladder=[v for v in access.options(cfg)["levels"] if v in levels]
+    reach={v:" and up" for v in ladder[:-1]}
+    reach.update({v:" and "+ladder[-1] for v,d in access.options(cfg)["departments"].items() if d.get("top") and v in levels and access.options(cfg)["levels"][-1] in ladder})
     if demo:
         for s in systems:
             s.update(state="Example",through="")
@@ -189,7 +197,7 @@ def render(folder, cfg, nodes, issues, paths, demo, agent_dir, *, refreshed=None
                               reviewed=report.get("reviewed"),reviewMode=report.get("mode"),mapStyle=cfg.get("map_style","sphere"),
                               changes=changes,home=plan,homeUrl=state.get("home_url",""),
                               schemaVersion=2,taskStates=workspace.TASK_STATES,connected=bool(state),workspace=workspace.options(cfg),
-                              audience=audience,levels=levels,kinds=stack.kinds(cfg),systems=systems,done=workspace.DONE,
+                              audience=audience,levels=levels,reach=reach,kinds=stack.kinds(cfg),systems=systems,done=workspace.DONE,
                               workspaceFile="workspace.html",mapFile="map.html"),ensure_ascii=False)
     save(folder/"graph.json",payload)
     template = (ROOT/"ui/map.html").read_text(encoding="utf-8")
@@ -245,11 +253,13 @@ def level_dir(level):
 
 def share(folder, cfg, demo, *, seen=None, push=()):
     """Rebuild one self-contained copy per access level from the current full graph."""
+    if not demo:
+        access.confirmed(PRIVATE,cfg)
     seen=seen or {}
     graph=load(folder/"graph.json")
     base=ROOT if demo else PRIVATE
     full={n["id"]:n for n in graph["nodes"]}
-    for level in access.options(cfg)["levels"]:
+    for level in access.copies(cfg):
         slug=access.slug(level)
         allowed=access.allowed(graph["nodes"],level,cfg)
         keep={}
@@ -279,9 +289,8 @@ def share(folder, cfg, demo, *, seen=None, push=()):
                 # The full record is above this level. Keep what this level wrote on its own version.
                 n.update({k:v for k,v in there[ident].items() if k in (*EMPTY,"status")})
         access.resolve(data,{},cfg)
-        ranks=access.options(cfg)["levels"]
         for n in data:
-            if ranks.index(n["access"])>ranks.index(level):
+            if not access.visible(n["access"],level,cfg):
                 n["access"]=level
         if level in push:
             def page(snapshot, changes, link):
@@ -295,7 +304,7 @@ def share(folder, cfg, demo, *, seen=None, push=()):
                 n["history"]=n.get("history",[])
             state_dir=level_dir(level)
             state_dir.mkdir(parents=True,exist_ok=True)
-            result=notion.sync(send,state_dir,f"{cfg['company']} ({level})",True,home=page,options=choices(cfg),
+            result=notion.sync(send,state_dir,f"{cfg['company']} ({level})",True,home=page,options=choices(cfg,level),
                                mirror=there,extras=board(cfg,state_dir,level))
             urls={n["id"]:n["url"] for n in result}
             for n in data:
@@ -372,24 +381,24 @@ def board(cfg, folder, level=""):
     return lambda state: factory.ensure(folder,state,title,pages)
 
 
-def choices(cfg):
-    return dict(workspace.options(cfg),levels=access.options(cfg)["levels"],kinds=list(cfg.get("kinds",{})))
+def choices(cfg, level=""):
+    """Options for the Notion columns. A copy lists every level, and only the departments it shows."""
+    names=[v for v in access.names(cfg) if v in access.options(cfg)["levels"] or not level or access.visible(v,level,cfg)]
+    return dict(workspace.options(cfg),levels=names,kinds=list(cfg.get("kinds",{})))
 
 
 def separate(cfg, folder, level, parent):
     """Refuse a page layout where a wider audience would inherit a more restricted page."""
     import uuid
-    levels=access.options(cfg)["levels"]
     parent=str(uuid.UUID(parent))
-    places=[(len(levels),"the full workspace",load(folder/"notion.json")["parent"])]
-    places+=[(levels.index(v),v,updates.read(level_dir(v)/"notion.json")["parent"]) for v in levels
+    places=[(False,True,"the full workspace",load(folder/"notion.json")["parent"])]
+    places+=[(access.contains(level,v,cfg),access.contains(v,level,cfg),v,updates.read(level_dir(v)/"notion.json")["parent"]) for v in access.copies(cfg)
              if v!=level and (level_dir(v)/"notion.json").exists()]
-    mine=levels.index(level)
     above=notion.ancestors(parent)
-    for rank,name,page in places:
+    for sees_theirs,sees_ours,name,page in places:
         if page==parent:
             raise ValueError(f"That page already holds {name}. Create a separate empty page for {level}.")
-        if (rank>mine and parent in notion.ancestors(page)) or (rank<mine and page in above):
+        if (not sees_theirs and parent in notion.ancestors(page)) or (not sees_ours and page in above):
             raise ValueError(f"{level} and {name} are nested in Notion, so one audience would inherit the other's page. "
                              "Move them to separate places first.")
 
@@ -397,10 +406,9 @@ def separate(cfg, folder, level, parent):
 def read_levels(cfg, nodes, remote):
     """Collect work done in level copies. Returns (values seen there, edits for the full workspace)."""
     main={r["id"]:r for r in remote}
-    rank=access.options(cfg)["levels"].index
     ranks={n["id"]:n.get("access") for n in updates.read(PRIVATE/"graph.json").get("nodes",[])}
     seen, edits = {}, {}
-    for level in access.options(cfg)["levels"]:
+    for level in access.copies(cfg):
         folder=level_dir(level)
         if not (folder/"notion.json").exists():
             continue
@@ -408,11 +416,10 @@ def read_levels(cfg, nodes, remote):
         base=notion._state(folder).get("mirror",{})
         for r in rows:
             if r["native"]:
-                nodes[r["id"]]=dict(r,native=False,overrides=[],url=r["origin"],access=access.strictest([level,r["access"]],
-                                    access.options(cfg)["levels"]))
+                nodes[r["id"]]=dict(r,native=False,overrides=[],url=r["origin"],access=access.strictest([level,r["access"]],access.names(cfg)))
         for ident,fields in changed.items():
             # Only for records this level may see, and never over a newer edit in the full workspace.
-            if ident not in main or ranks.get(ident) not in access.options(cfg)["levels"] or rank(ranks[ident])>rank(level):
+            if ident not in main or not access.visible(ranks.get(ident),level,cfg):
                 continue
             for k,v in fields.items():
                 if main[ident].get(k,"")==base[ident].get(k,""):
@@ -437,6 +444,8 @@ def run(command, apply=False, launch=False, *, target=None, scheduled=False, app
         cfg["company"]="MakeHuman"
         demo_access(cfg)
     check(cfg,base/"agents")
+    if not demo:
+        access.confirmed(PRIVATE,cfg)
     nodes,issues,paths=ingest(ROOT/"demo" if demo else PRIVATE/"inbox",cfg,demo)
     stack.merge(nodes,EXAMPLE if demo else PRIVATE,cfg,paths,demo)
     if apply and not demo and (data:=stack.load(PRIVATE,cfg)) and not stack.approved(PRIVATE,data):
@@ -502,9 +511,10 @@ def run(command, apply=False, launch=False, *, target=None, scheduled=False, app
         data=notion.sync(data,folder,cfg["company"],apply,home=page,options=choices(cfg),edits=edits,extras=board(cfg,folder) if apply else None)
         if not apply:
             return
-        top=[n for n in data if n.get("access")==access.options(cfg)["levels"][-1]]
+        default=access.options(cfg)["default"]
+        top=[n["access"] for n in data if n.get("access") and access.strictest([n["access"],default],access.names(cfg))!=default]
         if top:
-            print(f"This Notion page holds everything, including {len(top)} records for {top[0]['access']} only. "
+            print(f"This Notion page holds everything, including {len(top)} records restricted to {', '.join(sorted(set(top)))}. "
                   "Share it with people who may see those. Give everyone else a page made with --level.")
         # Notion can raise a level, never lower one that a file or rule set.
         access.resolve(data,resolved,cfg)
@@ -525,7 +535,7 @@ def run(command, apply=False, launch=False, *, target=None, scheduled=False, app
            source="Notion demo" if demo and remote else "Notion + inbox" if command=="pull" or apply else None)
     if apply and command=="sync":
         publish_map(folder,load(folder/"graph.json"))
-    connected=[v for v in access.options(cfg)["levels"] if (level_dir(v)/"notion.json").exists()] if not demo else []
+    connected=[v for v in access.copies(cfg) if (level_dir(v)/"notion.json").exists()] if not demo else []
     if level or connected or (folder/"shared").exists():
         parent=os.environ.pop("NOTION_PARENT_ID",None)
         push=connected if apply else []
@@ -660,11 +670,75 @@ def show_checks(ident="", args=None):
     print("The log is intact." if broken is None else f"Entry {broken} was changed after it was written. Compare with a backup.")
 
 
+def departments(name, args):
+    """Ask for a department, show the list, or let the admin decide."""
+    cfg=load(PRIVATE/"settings.json")
+    prefs,log=access.options(cfg),access.requests(PRIVATE)
+    access.confirmed(PRIVATE,cfg)
+    active=[v for v,d in prefs["departments"].items() if not d.get("retired")]
+    top=prefs["levels"][-1]
+
+    def person():
+        if not sys.stdin.isatty():
+            raise ValueError("Only the admin can do this, in their own terminal. Give them the command and wait. Do not run it for them.")
+
+    def keep():
+        cfg["access"]=dict(cfg.get("access",{}),departments=prefs["departments"])
+        access.options(cfg)
+        log["confirmed"]=prefs["departments"]
+        access.record(PRIVATE,log)
+        save(PRIVATE/"settings.json",json.dumps(cfg,ensure_ascii=False,indent=2))
+
+    if args.approve:
+        person()
+        if name:
+            raise ValueError("Leave the name out. Every request is shown one by one.")
+        for asked,why in list(log["asked"].items()):
+            print(f"\n{asked}: {home.literal(why) if why else 'no reason given'}")
+            print(f"{asked} would see {prefs['default']} records plus its own. No other department sees those.")
+            log["asked"].pop(asked)
+            if input(f'Type {asked} to add it. Press Return to decline: ').strip()!=asked:
+                log["declined"].append(asked)
+                access.record(PRIVATE,log)
+                print("Declined.")
+                continue
+            opens=top!=prefs["default"] and input(f"Should {top} see {asked} records too? y/N: ").strip().casefold() in ("y","yes")
+            prefs["departments"]={**prefs["departments"],asked:{"top":opens}}
+            keep()
+            print(f"Added. {top+' sees it too.' if opens else 'Only '+asked+' and admins see it.'}")
+        print("\nNext, put records in a department, then run python3 kit.py update and python3 kit.py share.")
+    elif args.remove:
+        person()
+        name=access.find(name or "",active)
+        if not name:
+            raise ValueError("Name one of: "+", ".join(active) if active else "There are no departments.")
+        if input(f"Its records become {access.ADMIN}. Type {name} to remove it: ").strip()!=name:
+            raise ValueError("Nothing changed.")
+        prefs["departments"]={**prefs["departments"],name:{"retired":True}}
+        keep()
+        print(f"Removed. Unshare and delete its Notion page and private/shared/{access.slug(name)}. Copies people downloaded stay with them.")
+    elif name:
+        name=" ".join(name.split())
+        if access.slug(name) in map(access.slug,active):
+            raise ValueError(f"{name} already exists.")
+        if access.slug(name) in map(access.slug,log["declined"]):
+            raise ValueError(f"The admin declined {name}. Do not ask again. If they change their mind, they remove it from declined in private/departments.json.")
+        name=next((v for v in prefs["departments"] if access.slug(v)==access.slug(name)),name)
+        access.options(dict(cfg,access=dict(prefs,departments={**prefs["departments"],name:{}})))
+        log["asked"][name]=" ".join(args.note.split())[:300]
+        access.record(PRIVATE,log)
+        print(f"Asked for {name}. Nothing changes until the admin runs this in their own terminal: python3 kit.py departments --approve")
+    else:
+        print("Departments: "+(", ".join(v+(f" ({top} sees it too)" if prefs["departments"][v].get("top") else "") for v in active) or "none. Everyone at a level sees the same records."))
+        if log["asked"]:
+            print("Waiting for the admin: "+", ".join(log["asked"])+". They decide with python3 kit.py departments --approve")
+
+
 def show_access(person, args):
     cfg=load(PRIVATE/"settings.json")
     if person:
         if not args.level and not args.remove:
-            raise ValueError("Add --level with one of: "+", ".join(access.options(cfg)["levels"])+", or --remove.")
+            raise ValueError("Add --level with one of: "+", ".join(access.copies(cfg))+", or --remove.")
         before,after=access.grant(PRIVATE,cfg,person,None if args.remove else args.level)
         print(f"{person}: {before or 'no access'} to {after or 'no access'}. Now change the sharing to match:")
     rows=updates.read(PRIVATE/"graph.json").get("nodes",[])
@@ -675,13 +749,14 @@ def show_access(person, args):
 
 def show_intake(source, args):
     cfg=load(PRIVATE/"settings.json")
+    access.confirmed(PRIVATE,cfg)
     gather(PRIVATE,cfg)
     if source:
         path=Path(source)
         rows=[json.loads(line) for line in path.read_text(encoding="utf-8").splitlines() if line.strip()] if path.suffix==".jsonl" \
             else json.loads(path.read_text(encoding="utf-8"))
         rows=rows if isinstance(rows,list) else [rows]
-        levels=access.options(cfg)["levels"]
+        levels=access.names(cfg)
         for i,row in enumerate(rows,1):
             try:
                 intake.validate(row,levels,stack.types(cfg))
@@ -742,9 +817,9 @@ def gather(folder, cfg):
     """Move findings that teammates' agents left in the shared copies to the approval list."""
     if not (folder/"shared").exists() or not (folder/"graph.json").exists():
         return 0
-    levels,count=access.options(cfg)["levels"],0
+    levels,count=access.names(cfg),0
     rows={n["id"]:n for n in load(folder/"graph.json")["nodes"]}
-    for level in levels:
+    for level in access.copies(cfg):
         for path in sorted((folder/"shared"/access.slug(level)/"agent"/"notes").glob("*.json")):
             # Anyone who can open the folder can write here, so check everything again.
             if path.is_symlink() or not path.is_file():
@@ -753,7 +828,7 @@ def gather(folder, cfg):
                 if path.stat().st_size>50_000:
                     raise ValueError("Too large.")
                 note=load(path)
-                about=[rows[k] for k in note["keys"][:6] if k in rows and levels.index(rows[k]["access"])<=levels.index(level)]
+                about=[rows[k] for k in note["keys"][:6] if k in rows and access.visible(rows[k]["access"],level,cfg)]
                 text=note["text"].strip()+f"\n\nShared by {note['by']} on {note['on']}"
                 if about:
                     text+="\n\nAbout\n"+"\n".join("- "+" ".join(filter(None,[n["title"],n["url"]])) for n in about)
@@ -1103,15 +1178,15 @@ def main():
     os.umask(0o077)
     parser=argparse.ArgumentParser(description=__doc__)
     parser.add_argument("action",nargs="?",default="demo",choices=["showcase","demo","init","run","pull","sync","start","tune","refresh","review","tick","live","status","doctor","obsidian",
-                                                                     "update","auto","access","share","verify","intake","agent","stack","collected"])
-    parser.add_argument("company",nargs="?",metavar="name",help="company for init, person for access, Key for verify, file for intake, on or off for auto, system for collected")
+                                                                     "update","auto","access","departments","share","verify","intake","agent","stack","collected"])
+    parser.add_argument("company",nargs="?",metavar="name",help="company for init, person for access, department to ask for, Key for verify, file for intake, on or off for auto, system for collected")
     parser.add_argument("--open",action="store_true")
     parser.add_argument("--workspace",action="store_true",help="Open the daily workspace on demo or live.")
     parser.add_argument("--apply",action="store_true",help="Write to the connected Notion page (sync only)")
     parser.add_argument("--demo",action="store_true",help="Use isolated MakeHuman data for updates.")
     parser.add_argument("--level",help="Access level for access, share, agent or sync --apply")
-    parser.add_argument("--remove",action="store_true",help="Take a person off the access list")
-    parser.add_argument("--approve",action="store_true",help="Add staged intake records, or approve the scope in stack.json")
+    parser.add_argument("--remove",action="store_true",help="Take a person off the access list, or remove a department")
+    parser.add_argument("--approve",action="store_true",help="Add staged intake records, approve the scope in stack.json, or decide on departments")
     parser.add_argument("--lower",default="",metavar="KEYS",help="With intake --approve: records the admin agrees to open to a wider level")
     parser.add_argument("--through",default="",help="Moment a system was read up to, such as 2026-01-31T09:00:00Z (collected)")
     parser.add_argument("--by",help="Person who read the original (verify)")
@@ -1127,12 +1202,16 @@ def main():
         if saved:
             os.environ["NOTION_TOKEN"]=saved
     if args.level and args.action in ("access","agent","sync"):
-        levels=access.options(load(PRIVATE/"settings.json"))["levels"]
-        args.level=access.find(args.level,levels) or parser.error("--level must be one of: "+", ".join(levels))
+        cfg=load(PRIVATE/"settings.json")
+        levels=access.copies(cfg)
+        args.level=(access.person_level(args.level,cfg) if args.action=="access" else access.find(args.level,levels)) or parser.error("--level must be one of: "+", ".join(levels))
     if args.action=="auto":
         return auto(args.company or "",args)
     if args.action=="access":
         return show_access(args.company,args)
+    if args.action=="departments":
+        with updates.exclusive(PRIVATE):
+            return departments(args.company,args)
     if args.action=="verify":
         with updates.exclusive(PRIVATE):
             return show_checks(args.company or "",args)
