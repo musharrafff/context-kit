@@ -1,5 +1,6 @@
 """Read-only, bounded account and topic briefs from a Context Kit snapshot."""
 import argparse
+from datetime import date, datetime, timezone
 import json
 import math
 from pathlib import Path
@@ -46,8 +47,13 @@ LOOSE = [re.compile(r"(?i)[\"'`]?(?:[ \t]+[\w'-]+){0,5}?" + SEP + VALUE),
          re.compile(r"[ \t]*\n\s*" + VALUE), re.compile(r"[ \t]+[\"'`]?" + VALUE)]
 # Before a label: "x is the api key".
 BEFORE = re.compile(r"(?i)" + VALUE + r"[\"'`]?\s+(?:is|was|as|for)\s+(?:(?:the|our|my|your|a|new|old)\s+)*(?:[\w-]+\s+){0,2}$")
-ADDRESS = re.compile(r"(?i)(?:\b[a-z]{2,12}://|www\.|/|[a-z]:[\\/])\S+|(?<!\S)\S*@\S+")
-PHONE = re.compile(r"(?<!\w)\+?(?:\d[ ().-]*){9,}\d(?!\w)")
+# Links, folders on someone's computer and email addresses. A plain slash is not one: $286k/yr, 24/7, P1/P2.
+ADDRESS = re.compile(r"(?i)\b[a-z][a-z0-9+.-]{1,11}://\S+|\bwww\.\S+|(?<!\w)(?:~|/(?:users|home|root|var|tmp|private|volumes|etc|opt|mnt|srv))/\S+"
+                     r"|(?<!\w)[a-z]:(?:\\|/(?=\w))\S+|[^\s<>()\[\]{},;|\"'@]+@[\w-]+(?:\.[\w-]+)*")
+PHONE = re.compile(r"(?<!\w)(?<!\w-)\+?(?:\d[ ().-]*){9,}\d(?!\w)")
+DAY = re.compile(r"(?<!\d)(?:19|20)\d\d(?:-\d\d-\d\d)?(?!\d)")
+REVIEW_DAYS = 90  # A record. Used when the snapshot does not carry its own setting.
+SNAPSHOT_DAYS = 7  # The snapshot itself, or one of the tools behind it.
 POSITIVE = re.compile(r"\b(approved|won|accepted|cleared|resolved|signed)\b", re.I)
 NEGATIVE = re.compile(r"\b(rejected|blocked|paused|lost|declined|deferred|unresolved)\b", re.I)
 DECISION = re.compile(r"\b(decision|decided|chose|chosen)\b", re.I)
@@ -121,6 +127,75 @@ def _dated(row):
     return found[1] if found else ""
 
 
+def _day(value):
+    try:
+        return date.fromisoformat(str(value or "")[:10]).isoformat()
+    except ValueError:
+        return ""
+
+
+def last(row):
+    """(what happened, day) for the latest sign that a record was current, or ("", "") when nothing says so.
+
+    The date of an issue or deal can be when it was opened, so only calls, notes and documents count as dated by it.
+    """
+    signs = [(_day(row.get("modified")), "Modified")]
+    if row.get("kind") in NOTES:
+        signs.append((_day(_dated(row)), "Updated"))
+    if row.get("review_state") not in ("Changed", "Disputed", "Invalid date"):
+        signs.append((_day(row.get("verified_on")), "Verified"))
+    day, what = max(signs)
+    return (what, day) if day else ("", "")
+
+
+def _today(graph):
+    # The fictional example does not grow old.
+    return (_day(graph.get("updated")) if graph.get("demo") else "") or date.today().isoformat()
+
+
+def _old(day, today, days):
+    return bool(day) and (date.fromisoformat(today) - date.fromisoformat(day)).days > days
+
+
+def warning(what, day, tool=""):
+    return f"**OLD DATA - {tool + ' - ' if tool else ''}Last {what} {day[5:7]}/{day[8:]}/{day[2:4]}**"
+
+
+def stale(graph):
+    """Warnings about the whole snapshot, and about tools nobody has read for a while."""
+    today, out = _today(graph), []
+    if _old(day := _day(graph.get("updated")), today, SNAPSHOT_DAYS):
+        out.append(warning("Updated", day))
+    for s in graph.get("systems") or []:
+        hours = s.get("every_hours")
+        limit = max(SNAPSHOT_DAYS, 1.5 * hours / 24 if isinstance(hours, (int, float)) else 0)
+        if _old(day := _day(s.get("through")), today, limit):
+            out.append(warning("Updated", day, clip(clean(s.get("name")), 40)))
+    return out[:10]
+
+
+def source_link(row):
+    """The original in the tool that owns it. Only this link is given, never one found inside a text."""
+    for value in (row.get("origin"), row.get("url")):
+        if isinstance(value, str) and len(value) <= 500 and re.fullmatch(r"https?://[^\s<>\"'`]+", value):
+            return mask(value)[0]
+    return ""
+
+
+def dates(row, graph):
+    """When a record is from, a link to the original, and a warning when it is old."""
+    out = {}
+    what, day = last(row)
+    if own := _day(_dated(row)) or day:
+        out["date"] = own
+    if link := source_link(row):
+        out["link"] = link
+    days = (graph.get("home") or {}).get("review_days")
+    if _old(day, _today(graph), days if type(days) is int else REVIEW_DAYS):
+        out["warning"] = warning(what, day)
+    return out
+
+
 def clean(value):
     """Redact before clipping so a partial address or secret cannot escape."""
     if not isinstance(value, str):
@@ -131,7 +206,9 @@ def clean(value):
     if not text.isprintable():
         text = "".join(c for c in text if c.isprintable())
     text = mask(text)[0]
-    return PHONE.sub("[redacted]", ADDRESS.sub("[redacted]", text))
+    # Dates in a row have as many digits as a phone number.
+    number = lambda m: "[redacted]" if len(re.findall(r"\d", DAY.sub("", m[0]))) > 6 else m[0]
+    return PHONE.sub(number, ADDRESS.sub("[redacted]", text))
 
 
 def clip(text, size):
@@ -181,7 +258,7 @@ def excerpt(row):
     return clip(("…" if start else "") + text[start:], EXCERPT)
 
 
-def build(rows, ident, limit):
+def build(rows, ident, limit, graph):
     root = rows.get(ident)
     if not root or not (root.get("kind") in KINDS or ident.startswith("item-")):
         raise ValueError("No visible account, topic or work item with this ID.")
@@ -190,17 +267,17 @@ def build(rows, ident, limit):
     sources = [r for r in rows.values() if r.get("kind") in NOTES
                and (r["id"] in links or ident in r.get("links", []))]
     evidence = []
-    for row in sorted(sources, key=lambda r: r["id"])[:limit]:
+    for row in sorted(sorted(sources, key=lambda r: r["id"]), key=lambda r: _dated(r) or last(r)[1], reverse=True)[:limit]:
         check = row.get("review_state")
         if check not in ("Checked", "Expired", "Unchecked", "Changed", "Disputed", "Invalid date"):
             check = "Unknown"
-        evidence.append(dict(**summary(row), excerpt=excerpt(row), check=check))
+        evidence.append(dict(summary(row), **dates(row, graph), excerpt=excerpt(row), check=check))
 
     # Work from the company's other tools, so an agent sees what is already under way.
     work = [r for r in rows.values() if r["id"].startswith("item-") and r["id"] != ident
             and (r["id"] in links or ident in r.get("links", []))]
     work.sort(key=lambda r: (r.get("due") or "9999", r["id"]))
-    related = [dict(summary(r), system=clip(clean(r.get("system")), 40),
+    related = [dict(summary(r), **dates(r, graph), system=clip(clean(r.get("system")), 40),
                     why=clip(clean(r.get("why", {}).get(ident) or root.get("why", {}).get(r["id"]) or ""), 120))
                for r in work[:12]]
 
@@ -239,7 +316,7 @@ def build(rows, ident, limit):
         question = "Which customer evidence supports this work, and who confirms it is still the priority?"
     else:
         question = "What did the buyer explicitly agree to, and what remains open?"
-    return dict(**summary(root), notice=NOTICE, handoff=handoff, evidence=evidence,
+    return dict(summary(root), **dates(root, graph), warnings=stale(graph), notice=NOTICE, handoff=handoff, evidence=evidence,
                 related_work=related, related_work_count=len(work),
                 source_count=len(sources), citation_ids=[ident, *texts], conflicts=conflicts,
                 gaps=gaps, open_question=question)
@@ -247,7 +324,7 @@ def build(rows, ident, limit):
 
 def packet(graph, ident):
     """Return a JSON-ready brief for a visible account/topic ID, or raise ValueError."""
-    return build(visible(graph), ident, MAX_EVIDENCE)
+    return build(visible(graph), ident, MAX_EVIDENCE, graph)
 
 
 COMMON = set("about after also anything before could does draft from have help into just make need please should some that "
@@ -265,6 +342,74 @@ def _has(text, word):
     # Plurals and simple endings should still meet, so compare from the start of a word.
     stem = word[:-1] if len(word) > 4 and word.endswith("s") else word
     return re.search(r"(?<!\w)" + re.escape(stem), text) is not None
+
+
+LOOSE_WORDS = set("about anything does from have into that their them there they this what when where which with would your".split())
+
+
+def index(rows):
+    """What search looks at for each record, prepared once."""
+    return [(r, str(r.get("ref") or "").casefold(), r["title"].casefold(),
+             " ".join([*(str(r.get(k, "")) for k in ("id", "ref", "title", "body", "status", "team", "owner", "stage", "next_step")),
+                       owner(r.get("owner"))]).casefold()) for r in rows]
+
+
+def find(entries, query):
+    """Records holding every word, best first. Otherwise the ones holding some. Returns (records, partial)."""
+    words = re.findall(r"[\w@.-]+", query.casefold())
+    full, near = [], []
+    for r, code, title, text in entries:
+        if all(w in text for w in words):
+            full.append((code not in words, -sum(w in title for w in words), -len(r["links"]), r["title"], r))
+        elif hits := [w for w in words if len(w) > 3 and w not in LOOSE_WORDS and w in text]:
+            near.append((code not in words, -len(hits), -sum(w in title for w in hits), r["title"], r))
+    return [x[4] for x in sorted(full or near, key=lambda x: x[:4])], not full and bool(near)
+
+
+ASKING = set("answer assess compare current currently document drafting explain figure identify list outline overview prepare present report "
+             "reviewing status summarise summarize summary terms today tomorrow understand week".split())
+
+
+def _further(rows, task, shown, ended, busy):
+    """Two or three searches that lead to records this packet left out, with the closest of them.
+
+    Built from neighbouring words of the task and from work the shown records mention by code. Every one is tried first.
+    """
+    entries, codes, own = index(rows.values()), {}, {str(r.get("ref") or "").upper(): i for i, r in rows.items()}
+    for i in shown:
+        text = rows[i]["title"] + " " + str(rows[i].get("body") or "")
+        for code in set(re.findall(r"\b[A-Z][A-Z0-9]*-\d+\b", text)):
+            if (other := own.get(code)) and other not in shown:
+                # What a call or note mentions matters more than what other work does.
+                codes[code] = codes.get(code, 0) + (3 if rows[i]["kind"] in NOTES else 1) * (0.3 if ended(rows[other]) else 1)
+    held = _words(task) - ASKING
+    parts = [[w.casefold() for w in re.findall(r"[^\W_][\w.-]*\w", part) if w.casefold() in held]
+             for part in re.split(r"[.,;:!?()\"]+(?:\s|$)|\n", task)]
+    options = []
+    for query in list(dict.fromkeys(" ".join(p[k:k + n]) for n in (3, 2, 1) for p in parts for k in range(len(p) - n + 1)))[:60]:
+        found, partial = find(entries, query)
+        new = [r["id"] for r in found[:12] if r["id"] not in shown]
+        # A word half the company uses leads nowhere in particular.
+        if new and not partial and len(set(query.split())) == len(query.split()) and len(found) <= (max(12, len(rows) / 8) if " " in query else 8):
+            options.append((-len(query.split()) * math.log(1 + len(rows) / len(found)), query, new))
+    named = [(c, [own[c], *(r["id"] for r in find(entries, c)[0] if r["id"] not in shown)]) for c in sorted(codes, key=lambda c: (-codes[c], c))]
+    phrases, out, seen, customers = [o[1:] for o in sorted(options)], [], set(), []
+    for title in busy:
+        # Documents headed with a customer's name are about them, even when a closer call took their place.
+        word = next((w for w in re.findall(r"\w{3,}", title.casefold()) if w not in ("the", "new")), title.casefold())
+        customers.append((word, [r["id"] for r in find(entries, word)[0] if r["kind"] in NOTES and r["id"] not in shown and _has(r["title"].casefold(), word)]))
+    for options, most in ((named, 1), (customers, 2), (phrases, 3), (named, 3)):
+        for query, new in options:
+            fresh = [i for i in dict.fromkeys(new) if i not in seen][:3]
+            if fresh and len(out) < most and not any(query in q for q, _ in out):
+                seen.update(fresh)
+                out.append((query, fresh))
+    return out
+
+
+NEXT = ("Call brief or record with an id before relying on a detail. This packet is a first look, not everything. Open what search_next found, and search "
+        "again in other words, before you say no, none, unknown or nothing is blocking. Cite ids and give the date of what you rely on. "
+        "Copy any OLD DATA warning into your answer exactly as written, in bold. Check already_on_it before starting something new.")
 
 
 def start(graph, task, person=""):
@@ -327,7 +472,7 @@ def start(graph, task, person=""):
 
     def line(i):
         r = rows[i]
-        out = summary(r)
+        out = dict(summary(r), **dates(r, graph))
         for k in ("system", "team", "owner", "stage", "due", "next_step"):
             if value := field(r, k):
                 out[k] = clip(value, 180)
@@ -343,6 +488,7 @@ def start(graph, task, person=""):
     work = pick(lambda r: r["id"].startswith(("item-", "native-")) or (r["kind"] == "Task" and clean(r.get("owner"))), 10)
     evidence = pick(lambda r: r["kind"] in NOTES, 6)
     # A busy customer spreads its score so thin that each record falls below the floor. Being named is reason enough, newest first.
+    crowded = []
     named, busy = [i for i in top if rows[i]["kind"] == "Account" and direct[i] >= 12], []
     for i in named:
         near = sorted(links[i], key=lambda o: (_dated(rows[o]), total.get(o, 0), o), reverse=True)
@@ -353,6 +499,7 @@ def start(graph, task, person=""):
             if o in links[i] and o not in direct:
                 via.setdefault(o, (0, i))
         if len(calls) > 6:
+            crowded.append(rows[i]["title"])
             busy.append(f"{clean(rows[i]['title'])} has {len(calls)} calls, notes or documents and only the closest are here. Search for its name with kind Source to see the rest.")
     accounts, topics = pick(lambda r: r["kind"] == "Account", 5), pick(lambda r: r["kind"] == "Topic", 4)
     # A customer waiting on the main work matters, however many other records that work touches.
@@ -373,6 +520,8 @@ def start(graph, task, person=""):
         mine = [i for i, r in rows.items() if _named(person, r.get("owner")) and not ended(r)]
         mine.sort(key=lambda i: (rows[i].get("due") or "9999", i))
         out["your_open_work"] = [line(i) for i in mine[:10]]
+    out["search_next"] = [dict(query=q, finds=[dict(summary(rows[i]), **dates(rows[i], graph)) for i in found])
+                          for q, found in _further(rows, task, {*shown, *topics}, ended, crowded)] if direct else []
     notes = busy
     if not direct:
         notes.append("Nothing in the shared context matches this task. Say so, and ask the person where to look.")
@@ -382,8 +531,7 @@ def start(graph, task, person=""):
         notes.append("Some evidence has not been checked by a person. Say which when you rely on it.")
     if direct and not evidence:
         notes.append("No call, note or document supports this yet. Treat it as plans, not evidence.")
-    return dict(out, notes=notes, next="Call brief or record with an id before relying on a detail. Cite ids. "
-                "Check already_on_it before starting something new.", notice=NOTICE)
+    return dict(out, notes=notes, warnings=stale(graph), next=NEXT, notice=NOTICE)
 
 
 def retrieve(graph, args):
@@ -407,8 +555,8 @@ def retrieve(graph, args):
         exact = [m for m in matches if query == m["id"].casefold()]
         matches = exact or [m for m in matches if query == m["title"].casefold()] or matches
     if (args.id or query) and len(matches) == 1:
-        return build(rows, matches[0]["id"], args.evidence_limit)
-    return dict(notice=NOTICE, total=len(matches), matches=matches[:args.limit])
+        return build(rows, matches[0]["id"], args.evidence_limit, graph)
+    return dict(notice=NOTICE, warnings=stale(graph), total=len(matches), matches=matches[:args.limit])
 
 
 def literal(text):
@@ -422,21 +570,21 @@ def label(row):
 
 
 def markdown(data):
-    lines = [data["notice"], ""]
+    lines = [data["notice"], "", *[x for w in data.get("warnings", ()) for x in (w, "")]]
     if "matches" in data:
         lines.append(f"## {data['total']} matches")
         lines.extend("- " + label(item) for item in data["matches"])
         if data["total"]:
             lines.extend(["", "Use --id with a listed ID for its brief."])
         return "\n".join(lines)
-    lines.extend(["# " + label(data), "", "## Handoff"])
+    lines.extend(["# " + label(data), "", *([data["warning"], ""] if "warning" in data else []), "## Handoff"])
     lines.extend(f"- {key.replace('_', ' ').capitalize()} — {literal(value)}"
                  for key, value in data["handoff"].items())
     if not data["handoff"]:
         lines.append("No handoff recorded.")
     lines.extend(["", f"## Linked evidence ({len(data['evidence'])} of {data['source_count']})"])
     for item in data["evidence"]:
-        lines.extend(["- " + label(item) + " / " + item["check"], "  " + literal(item["excerpt"] or "No excerpt available.")])
+        lines.extend(["- " + " / ".join(filter(None, [label(item), item.get("date"), item["check"], item.get("warning")])), "  " + literal(item["excerpt"] or "No excerpt available.")])
     lines.extend(["", "## Possible conflicts"])
     for flag in data["conflicts"]:
         lines.append("- " + flag["message"] + " " + " ".join(f"[{i}]" for i in flag["citation_ids"]))

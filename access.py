@@ -10,7 +10,7 @@ from datetime import datetime, timezone
 import json
 import re
 
-DEFAULTS = {"levels": ["Everyone", "Team", "Leadership"], "default": "Team", "rules": [], "departments": {}}
+DEFAULTS = {"levels": ["Everyone", "Team", "Leadership"], "default": "Team", "rules": [], "departments": {}, "open_names": []}
 ADMIN = "Admin only"  # Restricted by two groups at once, or by a department that is gone. In no copy.
 NOTES = ("Source", "Meeting")  # What people said or wrote. Topics, checks and decisions come from these.
 EVIDENCE = ("Account", "Contact", *NOTES)
@@ -18,7 +18,10 @@ EVIDENCE = ("Account", "Contact", *NOTES)
 
 # "Project Team" is not a codename.
 ORDINARY = set("team plan planning board management launch website redesign migration onboarding support sales marketing product engineering "
-               "finance legal security research review update roadmap budget hiring pricing leadership customer customers platform mobile data".split())
+               "finance legal security research review update roadmap budget hiring pricing leadership customer customers platform mobile data "
+               "status timeline overview summary brief manager lead owner name names goals scope charter office proposal kickoff tracker charge".split())
+# How a document gives a project a name of its own: Project Juniper, codename "Juniper".
+CODENAME = re.compile(r"\b(?:[Pp]roject|PROJECT|[Oo]peration|[Cc]ode ?names?d?|[Ii]nitiative)\s*:?\s+[\"'“‘]?([A-Z][A-Za-z0-9]{3,})\b")
 
 
 def original(n):
@@ -33,7 +36,7 @@ def slug(level):
 def options(cfg):
     prefs = cfg.get("access", {})
     if not isinstance(prefs, dict) or prefs.keys() - DEFAULTS.keys():
-        raise ValueError("Check access settings. Use levels, default, rules and departments.")
+        raise ValueError("Check access settings. Use levels, default, rules, departments and open_names.")
     result = {**DEFAULTS, **prefs}
     levels = result["levels"]
     if (not isinstance(levels, list) or not 1 <= len(levels) <= 8
@@ -51,6 +54,8 @@ def options(cfg):
         raise ValueError(f"Levels and departments need different names, and {ADMIN} is taken.")
     if result["default"] == levels[-1] and any(d.get("top") for d in departments.values()):
         raise ValueError("A department opens to the top level only when that level is above access.default.")
+    if not isinstance(result["open_names"], list) or not all(isinstance(w, str) and w.strip() for w in result["open_names"]):
+        raise ValueError("access.open_names is a list of project names everyone may see.")
     if not isinstance(result["rules"], list):
         raise ValueError("access.rules must be a list.")
     for rule in result["rules"]:
@@ -187,6 +192,9 @@ def resolve(rows, given, cfg):
         if n["kind"] not in NOTES:
             found.append(linked.get(n["id"], ""))
         n["access"] = tight(n["access"], *found)
+    for name, (level, wide, spread) in codenames(rows, cfg).items():
+        for n in wide if not spread else ():
+            n["access"] = tight(n["access"], level)
     # Topics first, then briefs and tasks that build on them.
     for kinds in (("Topic",), ("Brief", "Task")):
         for n in rows:
@@ -194,6 +202,72 @@ def resolve(rows, given, cfg):
                 seen = [by_id[i]["access"] for i in n["links"] if i in by_id]
                 n["access"] = tight(n["access"], *(seen or [opts["default"]]))
     return rows
+
+
+def _text(n):
+    return n["title"] + "\n" + n["body"]
+
+
+def _open(rows, cfg):
+    """Names nobody hides: the company, customers, people, and projects the default level already has a record for."""
+    opts, known = options(cfg), names(cfg)
+    out = {w.casefold() for w in [*opts["open_names"], *re.findall(r"\w+", cfg.get("company", ""))]}
+    for n in rows:
+        if strictest([n.get("access", ""), opts["default"]], known) != strictest([opts["default"]], known):
+            continue
+        if n["kind"] in ("Account", "Contact"):
+            out.update(w.casefold() for w in re.findall(r"\w+", n["title"]))
+        elif n["id"].startswith(("item-", "notion-")) and n["kind"] not in NOTES:
+            m = CODENAME.match(n["title"].strip())
+            out.add((m[1] if m and m.end() == len(n["title"].strip()) else n["title"].strip()).casefold())
+    return out
+
+
+def codenames(rows, cfg):
+    """Project names that only restricted notes introduce: {name: (level, wider records using it, too common to hide)}.
+
+    Nobody has to list them. A thread that drops the name in passing would give the project away.
+    """
+    opts, known = options(cfg), names(cfg)
+    base, views = strictest([opts["default"]], known), _views(known)
+    above = lambda n: strictest([n.get("access", ""), base], known) != base
+    ours = [n for n in rows if n["kind"] in NOTES or (n["id"].startswith(("item-", "notion-")) and n["kind"] not in EVIDENCE)]
+    said = {}
+    for n in ours:
+        if above(n):
+            for m in CODENAME.finditer(_text(n)):
+                said.setdefault(m[1].casefold(), set()).add(n["access"])
+    if not said:
+        return {}
+    open_names, wider, out = _open(rows, cfg), [(n, _text(n)) for n in ours if not above(n)], {}
+    for name, levels in sorted(said.items()):
+        if name in ORDINARY or name in open_names:
+            continue
+        # Everyone who may read one of the documents already knows the name.
+        level = next((v for v in levels if all(views[v] >= views[o] for o in levels)), None) or strictest(levels, known)
+        used = re.compile(r"(?i)(?<!\w)" + re.escape(name) + r"(?!\w)")
+        hits = [n for n, text in wider if used.search(text)]
+        # An everyday word would take half the company's notes with it. The admin decides about those.
+        out[name] = (level, hits, len(hits) > max(10, len(wider) / 10))
+    return out
+
+
+def lookalikes(rows, cfg):
+    """Names that several restricted notes share with one to three wider ones. For the admin to read, nothing is hidden."""
+    opts, known = options(cfg), names(cfg)
+    base = strictest([opts["default"]], known)
+    notes = [(strictest([n.get("access", ""), base], known) != base, _text(n)) for n in rows if n["kind"] in NOTES]
+    skip = _open(rows, cfg) | set(codenames(rows, cfg)) | ORDINARY
+    for n in rows:  # Places, tools and colleagues.
+        skip.update(w.casefold() for k in ("owner", "team", "system") for w in re.findall(r"\w+", str(n.get(k) or "")))
+        skip.update(w for a in re.findall(r"([\w.+-]+)@", n["body"]) for w in re.split(r"[\W_]+", a.casefold()))
+    count = Counter(w for above, text in notes if above for w in {m.casefold() for m in re.findall(r"(?<=[a-z,] )[A-Z][a-z]{4,}\b", text)})
+    out = []
+    for w in sorted(w for w, c in count.items() if c > 1 and w not in skip):
+        wide = sum(bool(re.search(r"(?i)(?<!\w)" + w + r"(?!\w)", text)) for above, text in notes if not above)
+        if 1 <= wide <= 3:
+            out.append((w, count[w], wide))
+    return sorted(out, key=lambda x: (x[2] - x[1], x[0]))[:12]
 
 
 def _names(n):
@@ -287,7 +361,7 @@ def confirmed(folder, cfg):
 
 
 def checklist(folder, cfg, rows):
-    """Markdown an admin can work through. Level names and counts only, never record text."""
+    """Markdown an admin can work through. Levels, counts and the names that need a decision, never record text."""
     levels, views = copies(cfg), _views(names(cfg))
     who = {p: v.split(", ") for p, v in people(folder).items()}
     count = Counter(n["access"] for n in rows if n.get("access") in views)
@@ -309,6 +383,15 @@ def checklist(folder, cfg, rows):
     if locked:
         out += [f"{ADMIN}: {locked} record{'' if locked == 1 else 's'}. More than one group restricts them, or their department is gone, so no copy has them. "
                 "Give each one a single level or department if somebody needs it.", ""]
+    hidden = codenames(rows, cfg)
+    if hidden:
+        out += ["## Project names", "", "Only restricted notes introduce these names, so every record that uses one is restricted too. "
+                "If a name is no secret, add it to access.open_names in private/settings.json.", ""]
+        out += [f"- {name.capitalize()}: {level}" + (f". NOT hidden, because {len(hits)} wider records use it. If it is a secret, add an access rule for it." if spread else "")
+                for name, (level, hits, spread) in hidden.items()] + [""]
+    if near := lookalikes(rows, cfg):
+        out += ["Names that restricted notes share with a few wider ones. Nothing is hidden for these. Add an access rule for any that is a secret: "
+                + ", ".join(w.capitalize() for w, _, _ in near) + ".", ""]
     stale = sorted(v for held in who.values() for v in held if v not in levels)
     if stale:
         out += ["Some people hold a level that no longer exists: " + ", ".join(sorted(set(stale))) + ".", ""]

@@ -15,7 +15,8 @@ If you have the `start_work` tool, call it with the task in plain words and the 
 
 - If someone is already on it, say so before you begin.
 - If work in another team changes the task, such as a fix that has not shipped, bring it up.
-- If nothing matches, say that. Do not fill the gap with a guess.
+- The first answer is not everything. Open what `search_next` found, and search again in at least two other wordings before you say no, none, unknown or nothing is blocking.
+- If nothing matches after that, say so. Do not fill the gap with a guess.
 - When you and the person decide or learn something the team needs, offer to pass it on: with `share_finding`, or as a new row with Kind Source and Status Review. Facts only, with where they came from.
 
 If someone asks for a call brief, offer the company's Requests board when it has one. To write it yourself, follow the Call prep page set to Production in Job instructions.
@@ -53,8 +54,9 @@ Use connectors the user already approved: CRM, chat, drive, email, call recorder
 1. `start_work` or `search`, then `brief` for an account or topic, or `record` for one item.
 2. Cite the Key of every source you rely on.
 3. Say when a source is Unchecked, Expired, Changed or Disputed. Only `Checked` means a person verified it.
-4. If sources disagree, show both with their dates.
-5. If the answer is not there, say so and name the missing source.
+4. Give the date and the link to the original for each fact. Copy an OLD DATA warning exactly as written, in bold.
+5. If sources disagree, show both with their dates.
+6. If the answer is not there, say so and name the missing source.
 
 ## Update on a schedule
 

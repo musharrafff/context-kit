@@ -62,6 +62,7 @@ tbody tr:hover{background:#ffffff08}
 .badge::before{content:'';width:7px;height:7px;border-radius:50%;background:var(--good)}
 .badge.pending::before{background:transparent;box-shadow:inset 0 0 0 1.5px #8b8e97}
 .badge.warn::before{background:var(--warn)}
+.old,.brand small.old,td small.old{color:var(--warn);font-weight:700}
 details{border-top:1px solid var(--line);padding:14px 0;overflow-wrap:anywhere}
 details:first-of-type{margin-top:26px}
 summary{cursor:pointer;font-weight:530}
@@ -156,7 +157,17 @@ route($('#map'));
 if(/^https:\/\//.test(graph.homeUrl)){$('#notion').hidden=false;$('#notion').href=graph.homeUrl}
 document.title=graph.company+' | Team workspace';
 $('#company').textContent=graph.company;
-$('#stamp').textContent='Updated '+new Date(graph.updated).toLocaleString();
+// Counted when the file is opened, so a copy that stops updating says so by itself.
+const asDay=v=>(String(v||'').match(/^\d{4}-\d\d-\d\d/)||[''])[0];
+const nowDay=graph.demo?asDay(graph.updated):new Date().toISOString().slice(0,10);
+const isOld=(day,days)=>!!day&&(Date.parse(nowDay)-Date.parse(day))/864e5>days;
+const oldData=(what,day,tool='')=>'OLD DATA - '+(tool?tool+' - ':'')+'Last '+what+' '+day.slice(5,7)+'/'+day.slice(8)+'/'+day.slice(2,4);
+const oldRecord=n=>n.as_of&&isOld(n.as_of[1],graph.home?.review_days||90)?oldData(...n.as_of):'';
+const oldSnapshot=isOld(asDay(graph.updated),7)?oldData('Updated',asDay(graph.updated)):'';
+const oldTools=(graph.systems||[]).filter(s=>isOld(asDay(s.through),Math.max(7,1.5*(s.every_hours||0)/24))).map(s=>oldData('Updated',asDay(s.through),s.name));
+$('#stamp').textContent=oldSnapshot||'Updated '+new Date(graph.updated).toLocaleString();
+if(oldSnapshot)$('#stamp').className='old';
+for(const t of oldTools.slice(0,6))$('#stamp').after(element('small',t,'old'));
 $('#mode').textContent=[graph.demo?'Fictional walkthrough':graph.source,live?'Live':'Saved snapshot',graph.audience&&graph.audience+' copy'].filter(Boolean).join(' / ');
 const openTask=n=>n.kind==='Task'&&n.status!=='Suggested'&&!(graph.done||['done','closed','completed','cancelled']).includes(n.status.toLowerCase());
 const now=new Date(),today=new Date(now.getTime()-now.getTimezoneOffset()*60000).toISOString().slice(0,10);
@@ -216,7 +227,8 @@ function render(){
   cell(n.team||'No team',n.owner||'Unassigned');
   cell(n.stage||n.status,n.stage?n.status:n.kind);
   cell(n.priority||'—',overdue(n)?'Overdue / '+n.due:n.due||'');
-  cell(element('span',n.review_state,'badge'+(n.review_state==='Checked'?'':n.review_state==='Unchecked'?' pending':' warn')),n.verified_on||'');
+  cell(element('span',n.review_state,'badge'+(n.review_state==='Checked'?'':n.review_state==='Unchecked'?' pending':' warn')),oldRecord(n)||n.verified_on||'');
+  if(oldRecord(n))tr.lastChild.lastChild.className='old';
   cell(n.access||'—','');
   $('#rows').append(tr)
  }
@@ -234,7 +246,7 @@ const titles={team:'Team',owner:'Owner',stage:'Stage',priority:'Priority',due:'D
 function inspect(n){
  historyStack.push(n);$('#previous').hidden=historyStack.length<2;
  const pane=$('#detail'),title=element('h2',n.title);title.id='title';
- pane.replaceChildren(element('p',n.kind+' / '+n.status+(n.access?' / Visible to '+n.access+((graph.reach||{})[n.access]||''):''),'muted'),title,element('p',n.id,'key'));
+ pane.replaceChildren(element('p',n.kind+' / '+n.status+(n.access?' / Visible to '+n.access+((graph.reach||{})[n.access]||''):''),'muted'),title,...(oldRecord(n)?[element('p',oldRecord(n),'old')]:[]),element('p',n.id,'key'));
  const actions=element('div','','actions');
  actions.append(route(link('Locate on map ↗',mapUrl),n.id));
  for(const u of new Set([n.url,n.origin]))if(/^https?:\/\//i.test(u))actions.append(link(/https:\/\/([\w-]+\.)*notion\.(so|com|site)\//i.test(u)?(u!==n.url?'Open original in Notion ↗':'Open in Notion ↗'):'Open source ↗',u));

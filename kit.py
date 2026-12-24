@@ -17,6 +17,7 @@ import webbrowser
 from engine import ROOT, build, ingest, node
 import access
 import intake
+import briefs
 from briefs import mask
 import notion
 import schedule
@@ -114,6 +115,18 @@ def demo_access(cfg):
     return cfg
 
 
+def tools(folder, nodes, cfg, audience=""):
+    """How fresh each tool is. A copy never names a tool it holds nothing from."""
+    systems=stack.status(folder,nodes)
+    if audience:
+        # The name of a tool can say enough, such as a payroll system.
+        levels=[v for v in access.names(cfg) if access.visible(v,audience,cfg)]
+        hidden={s["name"] for s in (updates.read(folder/"stack.json") or {}).get("systems",[])
+                if all(c.get("access") and access.strictest([c["access"]],access.names(cfg)) not in levels for c in s["collections"])}
+        systems=[s for s in systems if s["name"] not in hidden]
+    return systems
+
+
 def render(folder, cfg, nodes, issues, paths, demo, agent_dir, *, refreshed=None, report=None, source=None, audience="", state=None):
     source=source or ("Demo" if demo else "Inbox")
     if report is None:
@@ -143,19 +156,18 @@ def render(folder, cfg, nodes, issues, paths, demo, agent_dir, *, refreshed=None
     changes = (home.changes(previous["nodes"], nodes, refreshed[:10]) if previous.get("nodes") else None) or previous.get("changes")
     if audience and changes:
         changes = dict(changes, items=[i for i in changes["items"] if i["change"]!="removed"])
-    plan = home.plan(nodes, cfg, changes, audience)
-    systems = stack.status(EXAMPLE if demo else agent_dir.parent,nodes)
-    if audience:
-        # The name of a tool can say enough, such as a payroll system.
-        hidden={s["name"] for s in (updates.read((EXAMPLE if demo else agent_dir.parent)/"stack.json") or {}).get("systems",[])
-                if all(c.get("access") and access.strictest([c["access"]],access.names(cfg)) not in levels for c in s["collections"])}
-        systems=[s for s in systems if s["name"] not in hidden]
-    ladder=[v for v in access.options(cfg)["levels"] if v in levels]
-    reach={v:" and up" for v in ladder[:-1]}
-    reach.update({v:" and "+ladder[-1] for v,d in access.options(cfg)["departments"].items() if d.get("top") and v in levels and access.options(cfg)["levels"][-1] in ladder})
+    systems = tools(EXAMPLE if demo else agent_dir.parent,nodes,cfg,audience)
     if demo:
         for s in systems:
             s.update(state="Example",through="")
+    plan = home.plan(nodes, cfg, changes, audience, systems)
+    for n in nodes:
+        n.pop("as_of",None)
+        if (sign:=briefs.last(n))[1]:
+            n["as_of"]=list(sign)
+    ladder=[v for v in access.options(cfg)["levels"] if v in levels]
+    reach={v:" and up" for v in ladder[:-1]}
+    reach.update({v:" and "+ladder[-1] for v,d in access.options(cfg)["departments"].items() if d.get("top") and v in levels and access.options(cfg)["levels"][-1] in ladder})
     if now == previous.get("generated"):
         now = updates.stamp(time.time()+0.001)
     if state is None:
@@ -294,7 +306,7 @@ def share(folder, cfg, demo, *, seen=None, push=()):
                 n["access"]=level
         if level in push:
             def page(snapshot, changes, link):
-                return f"{cfg['company']} home ({level})", home.blocks(home.plan(snapshot,cfg,changes,level),link,f"{cfg['company']} home ({level})")
+                return f"{cfg['company']} home ({level})", home.blocks(home.plan(snapshot,cfg,changes,level,() if demo else tools(PRIVATE,snapshot,cfg,level)),link,f"{cfg['company']} home ({level})")
             send=[dict(n) for n in data]
             for n in send:
                 if n["id"] not in own and n["id"] not in allowed:
@@ -324,7 +336,7 @@ def share(folder, cfg, demo, *, seen=None, push=()):
         teams=", ".join(workspace.options(cfg)["teams"])
         save(target/"AGENTS.md",f"""# What {home.literal(cfg['company'])} knows, for AI agents
 
-{level} copy, updated {graph['updated'][:16].replace('T',' ')} UTC. Rebuilt on every update, so read it again for each task.
+{level} copy, updated {graph['updated'][:16].replace('T',' ')} UTC. Rebuilt on every update, so read it again for each task. If that date is more than 7 days ago, start your answer with this line in bold: OLD DATA - Last Updated MM/DD/YY.
 
 {AGENT_RULE}
 
@@ -502,7 +514,7 @@ def run(command, apply=False, launch=False, *, target=None, scheduled=False, app
         if approved and approval_state()!=approved:
             raise ValueError("Inputs changed during review. Run Start again.")
         def page(snapshot, changes, link):
-            p=home.plan(snapshot, cfg, changes)
+            p=home.plan(snapshot, cfg, changes, systems=() if demo else tools(PRIVATE,snapshot,cfg))
             return cfg["company"]+" home", home.blocks(p, link, cfg["company"]+" home")
         if apply:
             verify.review(folder,data,cfg["review_days"],"Notion + inbox")
@@ -809,7 +821,8 @@ def auto(choice, args):
 
 
 AGENT_RULE=("Before starting a task, call start_work in Context Kit with the task in plain words. Check who is already on it. "
-            "Cite the ids you rely on and say when a source is not checked. When we decide or learn something the team "
+            "Before you say no, none or unknown, open what search_next found and search again in other words. "
+            "Cite the ids you rely on with their dates, copy any OLD DATA warning in bold, and say when a source is not checked. When we decide or learn something the team "
             "needs, offer to share it with share_finding.")
 
 
@@ -1112,6 +1125,9 @@ def doctor():
     problem=last.get("refresh_error") or last.get("review_error")
     checks.append((not problem,f"The last update failed ({problem}). Run kit.py update to see why." if problem else
                    "Background updates are on." if schedule.installed() else "Background updates are off. Turn them on with kit.py auto on."))
+    names=access.codenames(updates.read(PRIVATE/"graph.json").get("nodes",[]),cfg)
+    checks+=[(False,f"{name.capitalize()} looks like a private project name, but {len(hits)} wider records use it, so they are not hidden. "
+              "Add an access rule if it is a secret, or put it in access.open_names if it is not.") for name,(_,hits,spread) in names.items() if spread]
     left=len(updates.read(PRIVATE/stack.SECRETS))
     if left:
         checks.append((False,f"Secrets were left out of {left} records. Clean the originals and share what is needed yourself, in a password manager. "

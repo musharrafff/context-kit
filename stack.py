@@ -467,6 +467,8 @@ def merge(nodes, folder, cfg, paths=None, demo=False):
             n["url"] = n["url"] or r.get("url", "")
         n.update({f: owner(r[f]) if f == "owner" else r[f] for f in ("owner", "team", "stage", "priority", "due", "next_step") if r.get(f)})
         n.update(system=r["system"], ref=r["external_id"])
+        if r.get("edited"):
+            n["modified"] = r["edited"][:10]
         # An item exists only in its tool. An account or contact may also have fields people keep here.
         work = ("owner", "team", "stage", "priority", "due", "next_step")
         n["held"] = [*work, "status"] if n["id"].startswith("item-") else sorted({*n.get("held", ()), *(f for f in work if r.get(f))})

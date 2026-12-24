@@ -43,7 +43,7 @@ The rest of this page is optional. The local server below gives one ready-made a
 
 | Tool | Use |
 |---|---|
-| start_work | One packet with what the company knows about a task, following connections up to two steps |
+| start_work | One packet with what the company knows about a task, following connections up to two steps, plus two or three searches that lead to what it left out |
 | overview | Counts, freshness, verification totals, gaps and open tasks |
 | search | Find records by words, kind, team, owner or check |
 | brief | Cited brief for one account, topic or work item, with related work from other tools |
@@ -57,7 +57,9 @@ The rest of this page is optional. The local server below gives one ready-made a
 
 The last four are only there for the full workspace. `python3 kit.py agent --level Team` gives an agent the Team copy. `share_finding` is there only with `--notes`, on a shared copy. It writes one small file into `agent/notes`, so the person needs write access to that folder. Everything else in the copy is read-only.
 
-Phone numbers, email addresses, links and anything that looks like a secret are masked in the answers.
+Each record comes with its date and a link to the original, when the source has them. Old data is marked in bold: `**OLD DATA - Last Updated 07/05/26**`, or Last Verified or Last Modified, whichever is the latest sign. It appears on a call, note or document older than `review_days` (90) that nobody verified since, on a snapshot older than 7 days, and on a tool nobody has read for that long. An issue or deal is not marked for the day it was opened.
+
+Phone numbers, email addresses, links inside a text and anything that looks like a secret are masked in the answers. Ordinary text with a slash, such as $286k/yr or 24/7, is left alone.
 
 ## Collecting from other tools
 
