@@ -365,6 +365,8 @@ nav,.controls{height:42px}
 .history div{margin-bottom:9px;font-size:13px}
 .history div::before{content:'';display:inline-block;width:7px;height:7px;border-radius:50%;background:#8ddfcc;margin-right:8px;vertical-align:1px}
 .history .alert::before{background:#ffb59a}
+.old{display:block;color:#ffb59a;font-size:12.5px;font-weight:700;margin:0 0 12px}
+#about.old{display:flex;margin:0;max-width:none}#about.old #when{display:inline;color:#ffb59a;font-weight:700}#about.old i{background:#ffb59a}
 .history small{display:block;margin:1px 0 0 15px!important}
 .history form{display:grid;gap:8px;margin-top:12px}
 .history input{height:34px;padding:0 11px;border:1px solid #ffffff1f;border-radius:9px;background:#ffffff08;font-size:13px}
@@ -546,7 +548,17 @@ function reasonsFor(n){
  return r
 }
 if(data.homeUrl&&/^https:\/\//.test(data.homeUrl)){$('#homelink').href=data.homeUrl;$('#homelink').hidden=false}
-$('#when').textContent='Updated '+new Date(data.updated).toLocaleTimeString(undefined,{hour:'numeric',minute:'2-digit'});
+// Counted when the file is opened, so a copy that stops updating says so by itself.
+const asDay=v=>(String(v||'').match(/^\d{4}-\d\d-\d\d/)||[''])[0];
+const nowDay=data.demo?asDay(data.updated):new Date().toISOString().slice(0,10);
+const isOld=(day,days)=>!!day&&(Date.parse(nowDay)-Date.parse(day))/864e5>days;
+const oldData=(what,day,tool='')=>'OLD DATA - '+(tool?tool+' - ':'')+'Last '+what+' '+day.slice(5,7)+'/'+day.slice(8)+'/'+day.slice(2,4);
+const oldRecord=n=>n.as_of&&isOld(n.as_of[1],data.home?.review_days||90)?oldData(...n.as_of):'';
+const oldSnapshot=isOld(asDay(data.updated),7)?oldData('Updated',asDay(data.updated)):'';
+const oldTools=(data.systems||[]).filter(s=>isOld(asDay(s.through),Math.max(7,1.5*(s.every_hours||0)/24))).map(s=>oldData('Updated',asDay(s.through),s.name));
+$('#when').textContent=oldSnapshot||oldTools[0]||'Updated '+new Date(data.updated).toLocaleTimeString(undefined,{hour:'numeric',minute:'2-digit'});
+if(oldSnapshot||oldTools.length)$('#about').classList.add('old');
+for(const t of [oldSnapshot,...oldTools].filter(Boolean).slice(0,6))$('#updated').before(el('strong','old',t));
 const defaultCount=nodes.length.toLocaleString()+' records  /  '+(nodes.reduce((a,n)=>a+n.adj.size,0)/2).toLocaleString()+' connections';
 $('#empty').hidden=!!nodes.length;
 const kinds=[...new Set([...Object.keys(colors),...nodes.map(n=>n.kind)])].filter(k=>nodes.some(n=>n.kind===k));
@@ -1302,6 +1314,7 @@ function select(n,remember=true){
  const article=el('article'),meta=el('div','row');
  meta.append(icon(n.kind),document.createTextNode(n.kind),el('span','',n.status));
  article.append(meta,el('h2','',n.title));
+ if(oldRecord(n))article.append(el('strong','old',oldRecord(n)));
  const facts=el('dl');
  for(const [key,label] of Object.entries({...fields,next_step:'Next step'})){
   if(!['kind','status'].includes(key)&&field(n,key))facts.append(el('dt','',label),el('dd','',field(n,key)))

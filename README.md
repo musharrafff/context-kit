@@ -32,7 +32,8 @@ None of that was in the request. The fix is in Linear, the article is in the CMS
 
 - **It works across the team.** Agents see who is already on something before they start it again.
 - **What one agent learns, the others can use.** It can hand back a decision or a customer answer. It adds a row marked Review, which every agent can find and a person can check.
-- **Answers can be checked.** Each fact has an id and a link to the original, and agents are told to say when nobody has verified it.
+- **Answers can be checked.** Each fact has an id, a date and a link to the original, and agents are told to say when nobody has verified it.
+- **Old data says so.** A bold line such as **OLD DATA - Last Updated 07/05/26** appears on old records, on a map that stopped updating and on a tool nobody has read lately.
 - **It says when it does not know.** If nothing matches, the agent is told so and asked to check with a person.
 - **Each agent sees only what its person may see.** It reads through that person's own Notion access. Restricted records go on a separate page.
 
