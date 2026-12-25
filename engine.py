@@ -27,7 +27,8 @@ def norm(s):
 
 
 def match(text, phrase):
-    return bool(phrase.strip() and re.search(r"(?<!\w)" + re.escape(phrase.strip()) + r"(?!\w)", text, re.I))
+    # The plain check first: it is far faster, and nearly every text fails it.
+    return bool(phrase.strip() and phrase.strip().lower() in text.lower() and re.search(r"(?<!\w)" + re.escape(phrase.strip()) + r"(?!\w)", text, re.I))
 
 
 def records(path):

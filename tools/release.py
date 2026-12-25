@@ -22,7 +22,7 @@ PUBLIC = (
     "Start.command", "Start.bat", "Live.command", "Live.bat",
     "Update.command", "Update.bat", "install.sh", "install.ps1",
     "MakeHuman demo.html", "MakeHuman workspace.html",
-    "briefs.py", "engine.py", "home.py", "intelligence.py", "kit.py",
+    "briefs.py", "bring.py", "engine.py", "home.py", "recall.py", "intelligence.py", "kit.py",
     "access.py", "factory.py", "intake.py", "stack.py", "mcp_server.py", "schedule.py", "verify.py",
     "notion.py", "updates.py", "workspace.py", "settings.json", "intelligence.md",
     "agents/jobs/collect.md", "agents/jobs/connect.md", "agents/jobs/improve.md",
