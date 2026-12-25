@@ -18,6 +18,7 @@ from engine import key as record_key, records
 import intake
 import stack
 
+LEFT = "left_out.json"  # Records a person decided to keep out.
 READS = {".json", ".jsonl", ".ndjson", ".csv", ".md", ".txt", ".html", ".htm", ".vtt", ".srt"}
 CODE = re.compile(r"[A-Z][A-Z0-9]{0,9}-\d{1,7}")
 MAIL = re.compile(r"[\w.+'-]+@[\w-]+(?:\.[\w-]+)+")
@@ -65,6 +66,9 @@ CLOCK = re.compile(r"^\[[^\]]*\] (?:[^:\s][^:]{0,40}: )?")
 CLOSED_PLACE = re.compile(r"(?i)(?<![a-z])(leadership|exec(?:utive)?s?|board|founders?|legal|hr|human resources|people ops|payroll|salar(?:y|ies)|compensation|m&a|acquisitions?|"
                           r"restricted|confidential|private|finance-private|investors?)(?![a-z])")
 CLOSED_TEXT = re.compile(r"(?i)strictly confidential|leadership only|board only|confidential\s*[-—:.]|(?:do not|don't) (?:share|forward|distribute)(?=\W*(?:$|\n|[.!;:)]|this|these|it\b|outside|extern|beyond|with|further|wide|public|before|until|yet))|not for (?:wider )?distribution|need-to-know|need to know basis")
+# "Ann Lee, Bo Chen only" is narrower than any level. A person has to decide about it.
+NAME = r"[A-Z][\w'’-]+ [A-Z][\w'’-]+"
+NAMED = re.compile(rf"(?:{NAME}(?:,? and |,? & |, ?)){{1,8}}{NAME},? only\b|(?:[Dd]istribution|[Cc]irculation|[Rr]estricted to|[Ee]yes only)\s*:?\s+{NAME}(?:,| and | &)")
 PRIVATE = re.compile(r"(?i)^(?:private|confidential|restricted|internal ?only|secret|hidden)$")
 
 
@@ -425,6 +429,7 @@ def add(folder, cfg, paths, system="", kind="", level=""):
     for r in (waiting[key] for key in old):
         if r["kind"] != "contact":
             held.setdefault((access.slug(r["system"]), r["external_id"]), []).append(r["access"])
+    left = set(stack.read(folder / LEFT, []))
     failed, staged = Counter(), []
     for record, _, where, what in ready:
         text = record.get("text", "")
@@ -439,6 +444,8 @@ def add(folder, cfg, paths, system="", kind="", level=""):
                 one["access"] = access.strictest([one.get("access", ""), *before], levels)
             if "links" in one:
                 one["links"] = list(dict.fromkeys(one["links"]))[:200]
+            if intake.ident(one) in left:
+                continue
             try:
                 kept.setdefault((access.slug(record["system"]), where), []).append(intake.stage(folder, one, levels))
                 staged.append(one)
@@ -466,6 +473,10 @@ def show(report, staged, failed, joined):
     out += ["", f"{joined} links between records came from the tools' own ids. Names, emails and ticket codes link the rest."]
     if failed:
         out += ["", "Could not be read:", *(f"  {c} in {why}" for why, c in failed.most_common(8))]
+    if named := [r for r in staged if NAMED.search(r.get("text", "")[:900])]:
+        out += ["", "These name the only people who may read them, and a level is wider than that. Ask the person whether to leave them out:"]
+        out += [f"  {r['title']} (now {r['access'] or 'the default level'})" for r in named[:12]]
+        out += ["To leave one out, now or later: python3 kit.py add --leave-out \"its title\""]
     kinds = {}
     for r in staged:
         kinds.setdefault(r.get("type") or r["kind"].capitalize(), []).append(r)
@@ -474,6 +485,21 @@ def show(report, staged, failed, joined):
         r = max(rows, key=lambda r: sum(bool(v) for v in r.values()))
         out.append(f"  {name}: " + " | ".join(f"{k}={str(r[k])[:70]}" for k in ("title", "name", "company", "status", "owner", "due", "date", "role") if r.get(k)))
     return "\n".join(out)
+
+
+def leave_out(folder, titles):
+    """Take records out, waiting or approved, and never read them in again. Returns the titles taken out."""
+    wanted = {" ".join(t.split()).casefold() for t in titles}
+    found, gone = [], stack.read(folder / LEFT, [])
+    for path in [*(folder / "intake").glob("*.json"), *(folder / "items").glob("*/*.json"), *(folder / "inbox").glob("*/*.md")]:
+        text = path.read_text(encoding="utf-8")
+        title = json.loads(text).get("title", "") if path.suffix == ".json" else text.partition("\n")[0].removeprefix("# ")
+        if re.sub(r" \(part \d+\)$", "", " ".join(title.split())).casefold() in wanted and re.fullmatch(r"[0-9a-f]{14}", path.stem):
+            path.unlink()
+            gone.append(path.stem)
+            found.append(title)
+    stack.store(folder / LEFT, sorted(set(gone)))
+    return list(dict.fromkeys(found))
 
 
 def remember(folder, cfg):

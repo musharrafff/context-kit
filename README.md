@@ -36,9 +36,11 @@ What it runs, if you prefer to do it yourself:
 | `python3 kit.py add --approve` | Adds them and builds the map |
 | `python3 kit.py ask "Prepare the Oak renewal"` | Tells an agent what the company knows about a task |
 | `python3 kit.py find "words"` | Searches everything, with the passage that matches |
+| `python3 kit.py open KEY` | Shows one record in full |
+| `python3 kit.py add --leave-out "Title"` | Takes a record out and keeps it out |
 | `python3 kit.py next` | Says what to do next, at any point |
 
-Add the same files again later and the same records are updated. Put each tool in a folder with its name, such as `linear/issues.json`. Whatever looks like it belongs to leadership, HR or legal is kept from the Team copy until you say otherwise.
+Add the same files again later and the same records are updated. Put each tool in a folder with its name, such as `linear/issues.json`. Whatever looks like it belongs to leadership, HR or legal is kept from the Team copy until you say otherwise. A document that names the only people who may read it is pointed out, so you can leave it out. These are good guesses, not a guarantee: read the summary before you say yes.
 
 **For a team**, you can put the same context on a page in your Notion, so nobody installs anything. The rest of this page describes that.
 

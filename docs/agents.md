@@ -37,15 +37,19 @@ Plans and limits change, so check the linked page. Switch it on in one place onl
 
 The rest of this page is optional. The local server below gives one ready-made answer per task instead of several searches, for people who work in Claude Code, Codex or Cursor.
 
+## Any agent with a shell
+
+`python3 kit.py ask "the task"`, `find "words"` and `open KEY` give the same answers as the tools below, as plain text. Add `--level Team` to answer from the Team copy, and `--person "Name"` to ask on someone's behalf.
+
 ## MCP server
 
 `python3 kit.py agent` prints the entry to paste into Claude, Codex, Cursor or any other MCP client. It starts a small local program that reads one snapshot. It has no network access.
 
 | Tool | Use |
 |---|---|
-| start_work | One packet with what the company knows about a task, following connections up to two steps, plus two or three searches that lead to what it left out |
+| start_work | One packet with what the company knows about a task, following connections up to two steps. `may_matter` lists open work that nobody linked to this customer but that sounds like the same problem, with the two passages side by side. Two or three searches lead to what it left out |
 | overview | Counts, freshness, verification totals, gaps and open tasks |
-| search | Find records by words, kind, team, owner or check |
+| search | Find records by words, kind, team, owner or check. The best eight come with the passage that matches. It says which of your words nothing mentions |
 | brief | Cited brief for one account, topic or work item, with related work from other tools |
 | record | One record with its connections, reasons and check history |
 | verification | What needs a check, or the history of one record |

@@ -899,6 +899,17 @@ def bring_in(args):
     if not (PRIVATE/"settings.json").exists():
         raise ValueError('Start with python3 kit.py init "Company name"')
     cfg=load(PRIVATE/"settings.json")
+    if args.leave_out:
+        gone=bring.leave_out(PRIVATE,args.leave_out)
+        if not gone:
+            raise ValueError("No waiting or added record has that title. Copy it as kit.py find shows it.")
+        if (PRIVATE/"graph.json").exists():
+            with contextlib.redirect_stdout(io.StringIO()):
+                run("run")
+                share(PRIVATE,cfg,False)
+        print("Left out, and it stays out when the tool is read again:\n"+"\n".join("  "+g for g in gone)+
+              "\nThe export in private/raw still has it. To undo this, take its line out of private/left_out.json and add the file again.")
+        return
     if not args.approve:
         paths=[args.company,*args.more] if args.company else [PRIVATE/"raw"]
         print(bring.add(PRIVATE,cfg,paths,args.system,args.kind.strip().capitalize(),args.level or ""))
@@ -1302,6 +1313,7 @@ def main():
     parser.add_argument("company",nargs="?",metavar="name",help="company for init, person for access, department to ask for, Key for verify, file for intake, on or off for auto, system for collected")
     parser.add_argument("more",nargs="*",help="more files for add, more words for ask and find")
     parser.add_argument("--system",default="",help="Tool the files came from (add). Folder names are used otherwise.")
+    parser.add_argument("--leave-out",nargs="+",metavar="TITLE",help="Take records out by title and keep them out (add)")
     parser.add_argument("--as",dest="kind",default="",help="Record type for these files (add), when the guess is wrong")
     parser.add_argument("--person",default="",help="Who the task is for (ask)")
     parser.add_argument("--page",type=int,default=1,help="Page of a long record (open)")

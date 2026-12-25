@@ -145,6 +145,24 @@ class ShapeTests(Fresh):
         self.assertEqual(seen, {"three", "five"})
         self.assertIn("zebraword one", (self.folder / "shared" / "leadership" / "graph.json").read_text())
 
+    def test_a_named_circle_is_pointed_out_and_can_be_left_out(self):
+        self.put("drive/leadership.json", [{"id": "1", "title": "Claim summary", "body": "CONFIDENTIAL: Ann Lee, Bo Chen only. zebraword one"}, {"id": "2", "title": "Offer memo", "body": "Distribution: Ann Lee, Bo Chen. zebraword two"},
+                                           {"id": "3", "title": "Budget", "body": "Ann Lee can only join on Monday. zebraword three"}])
+        shown = self.build().partition("name the only people")[2]
+        self.assertIn("Claim summary (now Leadership)", shown)
+        self.assertIn("Offer memo", shown)
+        self.assertNotIn("Budget (", shown)
+        self.cli("add", self.raw)
+        self.cli("add", "--leave-out", "claim summary", "Offer memo")  # One is waiting again, and both were added before.
+        self.cli("add", self.raw)
+        self.cli("add", "--approve")
+        kept = "".join(p.read_text(encoding="utf-8", errors="ignore") for p in self.folder.rglob("*") if p.is_file())
+        self.assertIn("zebraword three", kept)
+        self.assertNotIn("zebraword one", kept)
+        self.assertNotIn("zebraword two", kept)
+        with self.assertRaisesRegex(ValueError, "No waiting or added"):
+            self.cli("add", "--leave-out", "Nothing like this")
+
     def test_secrets_never_get_in(self):
         self.put("slack/threads.json", [{"channel": "#dev", "ts": "1767700800.1", "messages": [{"user": "a", "text": "api_key: sk-fake1234567890abcd for staging"}]}])
         self.assertIn("Secrets were left out", self.build())
