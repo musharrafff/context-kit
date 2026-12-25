@@ -1,20 +1,22 @@
 # Context Kit
 
-Shared context for every AI agent on your team.
+Shared memory for your AI agents, whether you work alone or in a team.
 
 ![The context map for a fictional company: 60 records and 193 connections across sales, marketing and product](docs/map.jpg)
 
-On a team of a dozen people, everyone works with their own agent, and each of those agents starts from zero. It does not know what sales promised, what engineering is shipping this week, or that a colleague started the same task yesterday. So people paste background into chats, and two agents give two answers.
+Every new agent chat starts from zero. It does not know what sales promised, what is shipping this week, or where you left a project last month. So you paste the background in again, and in a team, two agents give two answers.
 
-Context Kit gives them one shared memory, and it lives in your Notion. It reads the tools your company already has, such as your Notion boards, Linear or Jira, your CRM, your CMS and your calls, and connects them in one place in Notion. Every person's agent reads from there before it starts. The map is drawn from the same records.
+Context Kit gives them one memory. Your agent reads the tools you already use, such as Notion, Google Drive, email, Linear or Jira, your CRM and your calls, and connects the records in one place on your computer. Your agents can check it before they start a task, and you can see the same records on a map. A team can also put it in Notion, so everyone's agent reads from there.
 
 ```text
-Notion boards, Linear, HubSpot, CMS, calls
+Notion, Drive, email, Linear, CRM, calls, files
                     |
-        an admin's computer reads them on a schedule
+        your agent reads them, you approve
                     |
-     Company context in Notion  <---  every person's agent
-        one page per access level, with the map on it
+      Context Kit on your computer  <---  your agents
+                    |
+       optional, for a team: a page in Notion
+         for each access level, with the map
 ```
 
 ## Start
@@ -35,12 +37,15 @@ What it runs, if you prefer to do it yourself:
 | `python3 kit.py add FILES` | Reads exports or API results from any tool, works out what each one is, and shows a summary. JSON, JSON Lines, CSV, Markdown, HTML and text all work, with any field names |
 | `python3 kit.py add --approve` | Adds them and builds the map |
 | `python3 kit.py ask "Prepare the Oak renewal"` | Tells an agent what the company knows about a task |
-| `python3 kit.py find "words"` | Searches everything, with the passage that matches |
+| `python3 kit.py find "words"` | Searches everything, with the passage that matches. `--system gmail` keeps to one tool, `--status Applied` to one status, and `--page 2` shows more |
 | `python3 kit.py open KEY` | Shows one record in full |
 | `python3 kit.py add --leave-out "Title"` | Takes a record out and keeps it out |
+| `python3 kit.py add --open-name "Name"` | Says a project name is no secret, when a restricted record made the kit treat it as one |
 | `python3 kit.py next` | Says what to do next, at any point |
 
-Add the same files again later and the same records are updated. Put each tool in a folder with its name, such as `linear/issues.json`. Whatever looks like it belongs to leadership, HR or legal is kept from the Team copy until you say otherwise. A document that names the only people who may read it is pointed out, so you can leave it out. These are good guesses, not a guarantee: read the summary before you say yes.
+**What you get is a snapshot.** It does not change until your tools are read again. Ask your agent to do that when you need it, or let it set up a daily refresh, which it offers at the end. Reading the same records again updates them.
+
+Put each tool in a folder with its name, such as `linear/issues.json`. Whatever looks like it belongs to leadership, HR or legal is kept from the Team copy until you say otherwise. A document that names the only people who may read it is pointed out, so you can leave it out. These are good guesses, not a guarantee: read the summary before you say yes.
 
 **For a team**, you can put the same context on a page in your Notion, so nobody installs anything. The rest of this page describes that.
 
