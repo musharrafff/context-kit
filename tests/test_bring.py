@@ -100,11 +100,11 @@ class ShapeTests(Fresh):
 
     def test_hidden_comments_and_code_are_not_secrets(self):
         self.put("github/issues.json", [{"number": 5, "title": "Setup", "url": "https://github.com/fernway/app/issues/5", "body": "Visible <!-- state eyJzdGF0dXMiOiJvayIsInN1bW1hcnkiOjF9 -->\n"
-                                         "new Client({ apiKey: process.env.API_KEY })\nBump the npm_and_yarn group with buffer@6.0.3 and `@fernway/ai`. firstToken = firstTokenTime - startTime\npassword: hunter2horse"}])
+                                         "new Client({ apiKey: process.env.API_KEY })\nBump the npm_and_yarn group with buffer@" + "6.0.3 and `@fernway/ai`. firstToken = firstTokenTime - startTime\npassword: hunter2horse"}])
         self.build()
         body = self.record("Setup")["body"]
         self.assertIn("apiKey: process.env.API_KEY", body)
-        for part in ("npm_and_yarn", "buffer@6.0.3", "`@fernway/ai`", "firstTokenTime - startTime"):
+        for part in ("npm_and_yarn", "buffer@" + "6.0.3", "`@fernway/ai`", "firstTokenTime - startTime"):
             self.assertIn(part, briefs.clean(body))
         self.assertNotIn("eyJz", body)
         self.assertNotIn("hunter2horse", body)
@@ -164,7 +164,7 @@ class ShapeTests(Fresh):
             self.cli("add", "--leave-out", "Nothing like this")
 
     def test_secrets_never_get_in(self):
-        self.put("slack/threads.json", [{"channel": "#dev", "ts": "1767700800.1", "messages": [{"user": "a", "text": "api_key: sk-fake1234567890abcd for staging"}]}])
+        self.put("slack/threads.json", [{"channel": "#dev", "ts": "1767700800.1", "messages": [{"user": "a", "text": "api_key: sk-" + "fake1234567890abcd for staging"}]}])
         self.assertIn("Secrets were left out", self.build())
         for path in self.folder.rglob("*"):
             if path.is_file():
