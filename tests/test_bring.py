@@ -193,7 +193,9 @@ class ShapeTests(Fresh):
         first, second = self.cli("find", "unfortunately", "--system", "gmail"), self.cli("find", "unfortunately", "--system", "gmail", "--page", "2")
         self.assertIn("11 records, best first. These are 1 to 8. More: page 2.", first)
         self.assertEqual(len(set(re.findall(r"Firm\d+", first)) | set(re.findall(r"Firm\d+", second))), 11)
+        self.assertNotIn("None of these", second)
         self.assertNotIn("Kayak", self.cli("find", "--system", "gmail"))
+        self.assertIn("1 records", self.cli("find", "--status", "scheduled"))
         parts = {n["title"]: n["id"] for n in self.graph()["nodes"] if n.get("system") == "drive"}
         self.assertGreater(len(parts), 1)
         start = next(i for t, i in parts.items() if "(part" not in t)

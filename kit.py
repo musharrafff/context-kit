@@ -785,7 +785,7 @@ GUIDE={"start":"""Context Kit gives every agent at a company the same memory. It
 3. Show the person the summary. After they say yes, run: {me} add --approve""",
 "use":"""Use it now, from any folder:
    {me} ask "what you are about to do"      what the company already knows about a task
-   {me} find "words"                        search everything. --page 2 shows more, --system NAME keeps to one tool
+   {me} find "words"                        search everything. --page 2 shows more, --system NAME or --status NAME narrows it, with or without words
    {me} open KEY                            one record in full
 
 Finish these with the person:
@@ -955,7 +955,7 @@ def answer(args):
     if args.action=="ask":
         out=server.call("start_work",dict(task=words,person=args.person))
     elif args.action=="find":
-        only={k:v for k,v in dict(system=args.system,kind=args.kind).items() if v}
+        only={k:v for k,v in dict(system=args.system,kind=args.kind,status=args.status).items() if v}
         out=server.call("search",dict(query=words,page=args.page,limit=mcp_server.QUOTED,**only))
     else:
         out=server.call("record",dict(key=words,page=args.page))
@@ -1331,6 +1331,7 @@ def main():
     parser.add_argument("--open-name",metavar="NAME",help="Say that a project name is no secret (add)")
     parser.add_argument("--leave-out",nargs="+",metavar="TITLE",help="Take records out by title and keep them out (add)")
     parser.add_argument("--as",dest="kind",default="",help="Record type for these files (add), when the guess is wrong, or the only type to find (find)")
+    parser.add_argument("--status",default="",help="Only records with this status (find). Leave the words out to list them all")
     parser.add_argument("--person",default="",help="Who the task is for (ask)")
     parser.add_argument("--page",type=int,default=1,help="Page of a long record (open) or list (find)")
     parser.add_argument("--open",action="store_true")

@@ -44,6 +44,7 @@ TOOLS = [
          "Before you answer no, none or unknown, try at least two different wordings.",
          {"query": TEXT, "kind": {"type": "string", "description": "A record type from overview, such as Account, Source, Task, Project or Campaign."},
           "system": {"type": "string", "description": "The tool a record lives in, such as Linear or HubSpot."},
+          "status": {"type": "string", "description": "Only this status, such as Applied or In Review. Leave query empty to list them all."},
           "team": TEXT, "owner": TEXT, "check": {"type": "string", "enum": ["Checked", "Unchecked", "Expired", "Changed", "Disputed"]},
           "limit": COUNT, "page": {"type": "integer", "minimum": 1, "description": "The next stretch of a long list. Read them all when you count or compare."}}),
     tool("brief", "Cited brief for one account, topic or work item: handoff, evidence excerpts, related work in other tools, conflicts, gaps and an open question.",
@@ -140,7 +141,7 @@ class Server:
         def keep(r):
             who = briefs.owner(r.get("owner"))
             return not any(asked.get(a) and str(asked[a]).casefold() != (who if a == "owner" else str(r.get(k, ""))).casefold()
-                   for a, k in (("kind", "kind"), ("team", "team"), ("owner", "owner"), ("check", "review_state"), ("system", "system")))
+                   for a, k in (("kind", "kind"), ("team", "team"), ("owner", "owner"), ("check", "review_state"), ("system", "system"), ("status", "status")))
         words, limit = str(args.get("query", "")), args.get("limit", 10)
         page = args.get("page", 1)
         if type(page) is not int or page < 1:
@@ -158,12 +159,12 @@ class Server:
             return dict(total=len(kept), **part, records=[self.line(r, graph) for r in here])
         ix = self.index(graph, rows)
         found, asked = briefs.seek(ix, words, keep)
-        total, (found, part) = len(found), stretch(found)
+        total, every, (found, part) = len(found), found, stretch(found)
         out = dict(total=total, **part, records=[dict(self.line(rows[i], graph), says=ix.quote(i, asked, briefs.clean, 1 if k > 4 else 2))
                                               for k, i in enumerate(found[:min(limit, QUOTED)])])
         if limit > QUOTED and len(found) > QUOTED:
             out["weaker_matches"] = [dict(id=i, title=briefs.clip(briefs.clean(rows[i]["title"]), 120), status=briefs.clean(rows[i]["status"])) for i in found[QUOTED:limit]]
-        have = set().union(*(ix.docs[i] for i in found[:limit])) if found else set()
+        have = set().union(*(ix.docs[i] for i in every)) if found else set()
         if found and (missing := [w for w in dict.fromkeys(briefs.recall.WORD.findall(words.casefold())) if w not in briefs.recall.STOP and briefs.recall.stem(w) not in have]):
             out["not_found"] = "None of these mention: " + ", ".join(missing) + ". Try another word for it before you say it does not exist."
         elif not found:
