@@ -32,7 +32,7 @@ SHAPES = [("private key", re.compile(r"-----BEGIN [A-Z ]*PRIVATE KEY-----(?:.*?-
           ("password in a link", re.compile(r"(?<=://)[^\s/@:]+:[^\s/@]+(?=@)")),
           ("access token", re.compile(r"(?i)(?<=[?&#])(?:access_?token|id_?token|token|api_?key|key|secret|sig|signature|password|code)=[^\s&#\"'<>]{6,}")),
           # Letters in both cases with digits in two places: generated, whatever it is called. Links and paths keep their IDs.
-          ("unlabelled key", re.compile(r"(?<![\w/=.%-])[A-Za-z0-9]{16,}(?![\w/])")),
+          ("unlabelled key", re.compile(r"(?<![\w/=.%-])(?!0x[0-9a-fA-F]{40}(?!\w))[A-Za-z0-9]{16,}(?![\w/])")),
           ("PIN", re.compile(r"(?<=\bPIN: )\d{4,8}\b|(?<=\bPIN )\d{4,8}\b"))]
 PASSWORD = r"pass(?:word|wd|phrase|code|wort)|pwd?|contrase[nñ]a|mot de passe|senha|wachtwoord"
 LABEL = (r"(?:" + PASSWORD + r"|pass|creds|api[ _-]?key|apikey|(?:access|auth|refresh|session|bearer|bot)[ _-]?token|token|authorization|(?:client[ _-]?)?secret|"
@@ -41,7 +41,8 @@ SEP = r"[\"'`]?\s*(?:[:=—–|]|->|=>)+\s*(?:bearer\s+|basic\s+)?[\"'`]?"
 VALUE = r"([^\s\"'`|<>,;]+)"
 PROSE = set("missing none null required invalid expired empty reset unknown changed wrong incorrect rejected needed yes no ok todo tbd n/a".split())
 # Code that names where a secret is kept holds no secret: process.env.API_KEY
-REFERENCE = re.compile(r"(?:process\.env\.|os\.environ(?:\.get)?[\[(]?|import\.meta\.env\.|secrets\.)[A-Za-z_]*[\])]?")
+REFERENCE = re.compile(r"(?:process\.env\.|os\.environ(?:\.get)?[\[(]?|import\.meta\.env\.|secrets\.)[A-Za-z_]*[\])]?"
+                       r"|\$?\{?(?:[A-Z]{2,}_)+(?:KEY|TOKEN|SECRET|PASSWORD|ID)\}?|<?(?:YOUR|your)[_-][A-Za-z_-]+>?|0x[0-9a-fA-F]{40}")
 # A label may follow an escaped line break when an agent stores raw JSON.
 WORD = re.compile(r"(?i)(?:(?<![a-z])|(?<=\\[nrt]))(?:" + LABEL + r"|bearer)(?![a-z])")
 # After a label: "password: x", then "api_key value: x", "the token for staging is x", a line of its own, "Bearer x".
@@ -343,7 +344,7 @@ COMMON = set("about after also anything before could does draft from have help i
 def _words(text):
     """Words worth matching. Short ones count only when written like a name or code, such as SSO or Q3."""
     return {w.casefold() for w in re.findall(r"[^\W_][\w-]*", text)
-            if w.casefold() not in COMMON and (len(w) > 3 or (len(w) > 1 and w.isupper()))}
+            if w.casefold() not in COMMON and w.casefold() not in recall.STOP and (len(w) > 3 or (len(w) > 1 and w.isupper()))}
 
 
 def _has(text, word):
@@ -426,9 +427,11 @@ def _further(rows, task, shown, ended, busy):
     return out
 
 
+NEAR = 0.45
+
 NEXT = ("Call brief or record (or kit.py open) with an id before relying on a detail. This packet is a first look, not everything. Open what search_next found, and search "
-        "again in other words, before you say no, none, unknown or nothing is blocking. Cite ids and give the date of what you rely on. "
-        "Copy any OLD DATA warning into your answer exactly as written, in bold. Check already_on_it before starting something new.")
+        "again in the words the writer would have used (a rejection says unfortunately), before you say no, none, unknown or nothing is blocking. Cite ids and give the date of what you rely on. "
+        "Copy any OLD DATA warning into your answer exactly as written, in bold.")
 
 
 HEADER = re.compile(r"\A(?:# [^\n]*\n+|Access: [^\n]*\n+|Imported from [^\n]*\n+)+")
@@ -518,7 +521,7 @@ def start(graph, task, person="", ix=None):
         raise ValueError("person is a name.")
     rows = {i: r for i, r in visible(graph).items() if clean(r.get("status")).casefold() != "suggested" and r["kind"] != "Brief" and i != "audit"}
     wanted, low = _words(task), " ".join(task.casefold().split())
-    texts = {i: (clean(r.get("title")).casefold(), " ".join(field(r, k) for k in ("body", "status", "stage", "next_step", "owner")).casefold())
+    texts = {i: (clean(r.get("title")).casefold(), " ".join(field(r, k) for k in ("body", "status", "stage", "next_step", "owner")).casefold() + " " + recall.place(r.get("system")).casefold())
              for i, r in rows.items()}
     rare = {}
     for w in wanted:
@@ -598,6 +601,11 @@ def start(graph, task, person="", ix=None):
     ix = ix or prepare(rows, graph.get("audience"))
     about = {t for i in named for t in ix.accounts.get(i, ())}
     asks, wide = recall.query(task), recall.query(task, about | ix.people)
+    # Customers are found by their own record. Any other name, such as a project, says what the request is about.
+    ours = set(recall.terms(str(graph.get("company") or "")))
+    called = {t: w for t, w in recall.named(task).items() if t in asks and t not in ours and not any(t in a for a in ix.accounts.values()) and t not in ix.people}
+    for q in (asks, wide):
+        q.update({t: recall.NAME for t in called if t in q})
     ranked = ix.rank(asks) if direct else []
     best = {i: s / ranked[0][0] for s, i in ranked}
     near = {o for i in named for o in links[i]}
@@ -615,6 +623,9 @@ def start(graph, task, person="", ix=None):
     general = [i for s, i in ix.rank(wide, notes_) if i not in evidence][:3] if direct and named else []
     evidence += general
     work = merge(work, [i for _, i in ranked if i.startswith(("item-", "native-")) and best[i] >= 0.35][:8], 10)
+    # Sharing a common word or two is no reason to read something. A link, a name or a passage that fits is.
+    fits = lambda i: best.get(i, 0) >= NEAR or total.get(i, 0) > direct.get(i, 0) or i in near or i in general or direct.get(i, 0) >= 12
+    evidence, work = [i for i in evidence if fits(i)], [i for i in work if fits(i)]
     accounts, topics = pick(lambda r: r["kind"] == "Account", 5), pick(lambda r: r["kind"] == "Topic", 4)
     # A customer waiting on the main work matters, however many other records that work touches.
     accounts += [i for i in order if rows[i]["kind"] == "Account" and i not in accounts and links[i] & set(work[:4])][:5 - len(accounts)]
@@ -649,13 +660,21 @@ def start(graph, task, person="", ix=None):
     notes = busy
     if not direct:
         notes.append("Nothing in the shared context matches this task. Say so, and ask the person where to look.")
+    for word in sorted(set(recall.PLACES) & {w.casefold().removesuffix("s") for w in re.findall(r"\w+", task)}):
+        for tool in sorted({r["system"] for r in rows.values() if word in recall.place(r.get("system")).split()}):
+            held = sum(r.get("system") == tool for r in rows.values())
+            notes.append(f"{clean(tool)} holds {held} records. To compare or count them, search with system {clean(tool)} and read every page.")
+    for t, word in called.items():
+        held = ix.where.get(t, ())
+        if (unseen := sum(i not in shown for i in held)) > 2 and len(held) <= max(12, len(rows) / 5):
+            notes.append(f"{clip(clean(word), 40)} is in {len(held)} records and {unseen} are not shown here. Search for it to see them all.")
     if missing := sorted(w for w, v in rare.items() if not v):
         notes.append("No record mentions: " + ", ".join(clip(clean(w), 40) for w in missing[:8]) + ".")
     if evidence and any(rows[i].get("review_state") != "Checked" for i in evidence):
         notes.append("Some evidence has not been checked by a person. Say which when you rely on it.")
     if direct and not evidence:
         notes.append("No call, note or document supports this yet. Treat it as plans, not evidence.")
-    return dict(out, notes=notes, warnings=stale(graph), next=NEXT, notice=NOTICE)
+    return dict(out, notes=notes, warnings=stale(graph), next=NEXT + (" Check already_on_it before starting something new." if out["already_on_it"] else ""), notice=NOTICE)
 
 
 def retrieve(graph, args):
@@ -712,7 +731,7 @@ def text(data):
             out += ["", "## Search next", *(f"- {s['query']} (finds {'; '.join(f['title'] for f in s['finds'])})" for s in data["search_next"])]
         out += ["", *data["notes"], "", data["next"]]
     elif "records" in data:
-        out.append(f"{data['total']} records, best first.")
+        out.append(f"{data['total']} records, best first." + (f" {data['shown']}" if data.get("shown") else ""))
         out += [data[k] for k in ("not_found", "empty") if k in data]
         block("Found", data["records"], lambda r: [r.get("says"), r.get("link")])
     else:

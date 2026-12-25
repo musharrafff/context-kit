@@ -20,6 +20,7 @@ import briefs
 HERE = Path(__file__).resolve().parent
 VERSIONS = ("2025-06-18", "2025-03-26", "2024-11-05")
 TEXT = {"type": "string"}
+PART = re.compile(r" \(part (\d+)\)$")
 PAGE = 14000  # One call is cheaper than two.
 QUOTED = 8  # Search results that come with their text. The rest are names to open.
 CODE = re.compile(r"[A-Za-z][A-Za-z0-9]*-\d+")
@@ -43,8 +44,9 @@ TOOLS = [
          "Before you answer no, none or unknown, try at least two different wordings.",
          {"query": TEXT, "kind": {"type": "string", "description": "A record type from overview, such as Account, Source, Task, Project or Campaign."},
           "system": {"type": "string", "description": "The tool a record lives in, such as Linear or HubSpot."},
+          "status": {"type": "string", "description": "Only this status, such as Applied or In Review. Leave query empty to list them all."},
           "team": TEXT, "owner": TEXT, "check": {"type": "string", "enum": ["Checked", "Unchecked", "Expired", "Changed", "Disputed"]},
-          "limit": COUNT}),
+          "limit": COUNT, "page": {"type": "integer", "minimum": 1, "description": "The next stretch of a long list. Read them all when you count or compare."}}),
     tool("brief", "Cited brief for one account, topic or work item: handoff, evidence excerpts, related work in other tools, conflicts, gaps and an open question.",
          {"key": TEXT}, ["key"]),
     tool("record", "One record in full, with why each connection exists. Long text comes in pages. Read them all before saying what a record does not contain.",
@@ -139,18 +141,30 @@ class Server:
         def keep(r):
             who = briefs.owner(r.get("owner"))
             return not any(asked.get(a) and str(asked[a]).casefold() != (who if a == "owner" else str(r.get(k, ""))).casefold()
-                   for a, k in (("kind", "kind"), ("team", "team"), ("owner", "owner"), ("check", "review_state"), ("system", "system")))
+                   for a, k in (("kind", "kind"), ("team", "team"), ("owner", "owner"), ("check", "review_state"), ("system", "system"), ("status", "status")))
         words, limit = str(args.get("query", "")), args.get("limit", 10)
+        page = args.get("page", 1)
+        if type(page) is not int or page < 1:
+            raise ValueError("page starts at 1.")
+        first = (page - 1) * limit
+
+        def stretch(ids):
+            """Says which part of a long list this is, so nobody takes ten of 169 for all of them."""
+            here = ids[first:first + limit]
+            more = f" More: page {page + 1}." if first + limit < len(ids) else ""
+            return here, {"shown": f"These are {first + 1} to {first + len(here)}.{more}" if here else "No more on this page."} if first or more else {}
         if not briefs.recall.query(words):  # Filters alone list everything they match.
             kept = sorted((r for r in rows.values() if keep(r)), key=lambda r: (-len(r["links"]), r["title"]))
-            return dict(total=len(kept), records=[self.line(r, graph) for r in kept[:limit]])
+            here, part = stretch(kept)
+            return dict(total=len(kept), **part, records=[self.line(r, graph) for r in here])
         ix = self.index(graph, rows)
         found, asked = briefs.seek(ix, words, keep)
-        out = dict(total=len(found), records=[dict(self.line(rows[i], graph), says=ix.quote(i, asked, briefs.clean, 1 if k > 4 else 2))
+        total, every, (found, part) = len(found), found, stretch(found)
+        out = dict(total=total, **part, records=[dict(self.line(rows[i], graph), says=ix.quote(i, asked, briefs.clean, 1 if k > 4 else 2))
                                               for k, i in enumerate(found[:min(limit, QUOTED)])])
         if limit > QUOTED and len(found) > QUOTED:
             out["weaker_matches"] = [dict(id=i, title=briefs.clip(briefs.clean(rows[i]["title"]), 120), status=briefs.clean(rows[i]["status"])) for i in found[QUOTED:limit]]
-        have = set().union(*(ix.docs[i] for i in found[:limit])) if found else set()
+        have = set().union(*(ix.docs[i] for i in every)) if found else set()
         if found and (missing := [w for w in dict.fromkeys(briefs.recall.WORD.findall(words.casefold())) if w not in briefs.recall.STOP and briefs.recall.stem(w) not in have]):
             out["not_found"] = "None of these mention: " + ", ".join(missing) + ". Try another word for it before you say it does not exist."
         elif not found:
@@ -193,7 +207,7 @@ class Server:
 
     def record(self, graph, rows, args):
         row = self.get(rows, args.get("key"))
-        links = []
+        links, parts = [], self.parts(rows, row)
         for other in rows.values():
             if other is row or not (other["id"] in row["links"] or row["id"] in other["links"]):
                 continue
@@ -212,7 +226,24 @@ class Server:
         out = dict(self.line(row, graph), text=pages[page - 1].removesuffix("\n") if page < len(pages) else pages[-1], pages=len(pages))
         if page < len(pages):
             out["more"] = f"This text continues. Call record with page {page + 1}."
+        elif later := next((o for o in parts if self.part(o) == self.part(row) + 1), None):
+            out["more"] = f"The document continues in [{later['id']}]."
+        links = [dict(key=o["id"], kind=o["kind"], title=briefs.clean(o["title"]), why="Another part of the same document.") for o in parts] + [
+            c for c in links if c["key"] not in {o["id"] for o in parts}]
         return dict(out, connections=links[:60], history=self.history(row))
+
+    @staticmethod
+    def part(row):
+        m = PART.search(row["title"])
+        return int(m[1]) if m else 1
+
+    def parts(self, rows, row):
+        """The other pieces of a document that was too long for one record, in order."""
+        same = lambda r: (r["kind"], r.get("system"), PART.sub("", r["title"])[:100])
+        near = [r for r in rows.values() if r is not row and same(r) == same(row)]
+        # Two documents may share a title. Only numbered pieces with no repeats belong together.
+        numbers = [self.part(r) for r in [row, *near]]
+        return sorted(near, key=self.part) if len(set(numbers)) == len(numbers) else []
 
     def history(self, row):
         return [{k: briefs.clean(e.get(k, "")) for k in ("on", "result", "by", "note")} for e in row.get("history", [])]

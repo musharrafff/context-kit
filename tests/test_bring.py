@@ -2,7 +2,9 @@
 import contextlib
 import io
 import json
+import os
 from pathlib import Path
+import re
 import sys
 import tempfile
 import unittest
@@ -121,6 +123,87 @@ class ShapeTests(Fresh):
         self.assertEqual(sorted((n["title"], n["kind"], n["access"]) for n in self.graph("leadership")["nodes"] if n["title"] in ("First", "Second", "Elsewhere")),
                          [("Elsewhere", "Issue", "Leadership"), ("First", "Issue", "Leadership")])
         self.assertEqual({s["name"] for s in json.loads((self.folder / "stack.json").read_text())["systems"]}, {"tool", "other"})
+
+    def test_what_chat_connectors_really_return(self):
+        """Shapes seen in a real setup: Google ids that look like keys, Notion's date fields, rows without a title."""
+        ident = "1aB2cD3eF4gH5iJ6" + "kL7mN8oP9qR0sT1uV2wX3yZ4"
+        self.put("google-drive/documents.json", [{"id": ident, "title": "Launch brief", "content": "Ship in March.", "createdTime": "2025-01-02T10:00:00Z",
+                                                  "modifiedTime": "2026-12-20T10:00:00Z", "viewUrl": "https://docs.example/d/1"}])
+        self.put("notion-leadership/applications.json", [{"id": "n1", "Company": "Blue Oak", "Role": "Writer", "Status": "Sent", "date:Sent on:start": "2026-12-01", "date:Sent on:is_datetime": 0},
+                                                         {"id": "n2", "Company": "Red Fir", "Role": "Editor", "Status": "Draft"}])
+        self.put("notion/posts-tasks.json", [{"id": "n3", "Title": "Teaser", "date:Due date:start": "2027-01-05", "userDefined:URL": "https://notion.example/n3"}])
+        self.put("buffer/posts.json", [{"id": "b1", "account": "bo_channel", "text": "Hello there", "status": "scheduled", "dueAt": "2027-01-04T09:00:00Z"}])
+        note = self.raw / "notes" / "old plan.md"
+        self.put("notes/old plan.md", "The plan from spring.")
+        os.utime(note, (1767700800, 1767700800))
+        self.put("notes/new.md", "Copied just now.")
+        shown = self.build()
+        self.assertNotIn("Could not be read", shown)
+        self.assertIn("1 documents have no date", shown)
+        brief = self.record("Launch brief")
+        self.assertEqual((brief["as_of"][-1], brief["url"]), ("2026-12-20", "https://docs.example/d/1"))
+        self.assertNotIn(ident, json.dumps(self.graph()))
+        sent = self.record("Writer, Blue Oak")
+        self.assertEqual((sent["system"], sent["access"], sent["status"]), ("notion", "Leadership", "Sent"))
+        self.assertTrue(self.record("Editor, Red Fir"))
+        self.assertEqual((self.record("Teaser")["due"], self.record("Teaser")["url"], self.record("Teaser")["access"]), ("2027-01-05", "https://notion.example/n3", "Team"))
+        self.assertEqual(self.record("Hello there")["due"], "2027-01-04")
+        self.assertEqual((self.record("old plan")["as_of"][-1], "2026" in str(self.record("new").get("as_of"))), ("2026-01-06", False))
+
+    def test_public_addresses_and_placeholders_are_not_secrets(self):
+        import briefs
+        address, key = "0x" + "a1B2c3D4e5" * 4, "0x" + "a1b2c3d4" * 8
+        for text in ("The contract is " + address, "token: " + address, "api_key: YOUR_API_KEY", "token = <your-token-here>", "api key: ${SEARCH_API_KEY}"):
+            self.assertEqual(briefs.mask(text), (text, []), text)
+        self.assertNotIn(key, briefs.mask("private key: " + key)[0])
+
+    def test_a_project_field_is_no_codename_and_a_real_one_is_announced(self):
+        self.put("notion/tasks.json", [{"id": "t1", "Name": "Pick a logo", "Status": "To do", "Project": "Kayak"}, {"id": "3b10e526fab480e0b2acfa30", "Status": "To do", "Project": "Green Boat"}])
+        self.put("notion-leadership/pages.json", [{"id": "p1", "title": "Partner terms", "content": "Project: Kayak\nProject: Green Boat\nShares are split."},
+                                                  {"id": "p2", "title": "Plan", "content": "We call it Project Juniper."}])
+        self.put("slack/threads.json", [{"channel": "#ops", "ts": "1767700800.1", "messages": [{"user": "a", "text": "Who works on Juniper?"}]}])
+        self.cli("init", "Fernway")
+        self.cli("add", self.raw)
+        said = self.cli("add", "--approve")
+        self.assertNotIn('"kayak"', said)
+        self.assertIn('2 records that mention "juniper" are only in the Leadership copy', said)
+        self.assertTrue(self.record("Pick a logo", "team"))
+        self.assertNotIn('"green"', said)
+        self.assertTrue(self.record("Untitled", "team"))
+        self.assertNotIn("Juniper", json.dumps(self.graph("team")))
+        self.cli("add", "--open-name", "Juniper")
+        self.assertIn("Who works on Juniper", json.dumps(self.graph("team")))
+        self.assertNotIn("We call it", json.dumps(self.graph("team")))
+
+    def test_a_plain_question_finds_the_right_tool_and_leaves_out_the_noise(self):
+        self.put("gmail/threads.json", [{"id": f"m{n}", "subject": f"Your application to Firm{n}", "date": "2026-12-20", "body": "Unfortunately we chose another candidate." if n < 11 else "Thanks, we will read it."} for n in range(14)])
+        self.put("buffer/posts.json", [{"id": "b1", "title": "Your smoke alarm still chirps while you sleep and shows a light", "status": "scheduled"}])
+        self.put("notion/pages.json", [{"id": f"p{n}", "title": f"Note {n}", "content": "Project: Kayak\n" + text} for n, text in enumerate(
+            ["Pick a harbour.", "Ask for quotes.", "Boat length.", "Paint.", "Ropes.", "Sails.", "Permits.", "Insurance.", "Crew.", "Menu.", "Radio."])])
+        self.put("drive/long.md", "Opening words.\n\n" + "\n\n".join(f"Paragraph {n} " + "word " * 300 for n in range(60)) + "\n\nThe last word.")
+        self.cli("init", "Fernway")
+        self.cli("add", self.raw)
+        self.cli("add", "--approve")
+        said = self.cli("ask", "Which companies turned me down by email while my list still shows them?")
+        self.assertNotIn("smoke alarm", said)
+        self.assertIn("gmail holds 14 records", said)
+        self.assertNotIn("Already on it", said)
+        self.assertNotIn("already_on_it", said)
+        self.assertRegex(self.cli("ask", "pick up the Kayak work again"), r"Kayak is in 11 records and \d+ are not shown here")
+        first, second = self.cli("find", "unfortunately", "--system", "gmail"), self.cli("find", "unfortunately", "--system", "gmail", "--page", "2")
+        self.assertIn("11 records, best first. These are 1 to 8. More: page 2.", first)
+        self.assertEqual(len(set(re.findall(r"Firm\d+", first)) | set(re.findall(r"Firm\d+", second))), 11)
+        self.assertNotIn("None of these", second)
+        self.assertNotIn("Kayak", self.cli("find", "--system", "gmail"))
+        self.assertIn("1 records", self.cli("find", "--status", "scheduled"))
+        parts = {n["title"]: n["id"] for n in self.graph()["nodes"] if n.get("system") == "drive"}
+        self.assertGreater(len(parts), 1)
+        start = next(i for t, i in parts.items() if "(part" not in t)
+        pages, text = 1, self.cli("open", start)
+        while "This text continues" in text:
+            pages += 1
+            text = self.cli("open", start, "--page", str(pages))
+        self.assertIn("The document continues in [" + next(i for t, i in parts.items() if t.endswith("(part 2)")), text)
 
     def test_reading_again_updates_and_never_duplicates(self):
         self.put("linear/issues.json", [{"identifier": "ENG-1", "title": "Slow search", "state": "Todo"}])

@@ -118,7 +118,8 @@ For a useful test, change the marketing threshold from two accounts to three. Co
 | next | Say what to do next in the setup. |
 | add FILES, add --approve | Read exports from any tool and show a summary, or add what was agreed. `--system`, `--as` and `--level` correct a wrong guess for the files given. |
 | add --leave-out "Title" | Take a record out, waiting or added, and never read it in again. |
-| ask "task", find "words", open KEY | Answer from the context. Add `--level Team` for the Team copy. |
+| add --open-name "Name" | Say that a project name found in a restricted record is no secret, after the person agreed. |
+| ask "task", find "words", open KEY | Answer from the context. Add `--level Team` for the Team copy. `find` also takes `--system`, `--status` and `--page`. |
 | demo | Build preview/ from the fictional dataset. Always offline. |
 | init "Your company" | Create private configuration and an empty inbox. |
 | run --open | Rebuild from inbox only, including map, agent runbook, report, graph.json and vault. Local only. |

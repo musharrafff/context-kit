@@ -10,16 +10,22 @@ import math
 import re
 
 SIZE = 420
+NAME = 2.2
 WORD = re.compile(r"[^\W_]+(?:[.,']\d+)*")
 STOP = set("a about after again all also am an and any are as at be been before being but by can could did do does doing done for from get go got had "
            "has have he her here him his how i if in into is it its just let like ll make me more most my need no nor not now of off on once only or "
            "other our out over own please re s same she should so some such t than that the their them then there these they this those through to "
            "too under until up us ve very was we were what when where which while who whom why will with would yes you your yet still one "
-           "tell know find look give want thing things really".split())
+           "tell know find look give want thing things really show shows showed shown".split())
+# People name the place, not the product: "by email" means Gmail or Outlook.
+PLACES = {"email": "gmail outlook mail mailbox inbox", "chat": "slack teams discord", "call": "gong fathom fireflies granola zoom", "drive": "google-drive dropbox onedrive sharepoint",
+          "ticket": "linear jira zendesk intercom freshdesk", "crm": "hubspot salesforce pipedrive attio", "code": "github gitlab bitbucket", "social": "buffer hootsuite"}
 # What people say about a request, not what the request is about.
 ASK = set("answer anyone already anything assess check claim claims current currently document draft drafting everything explain figure identify list "
           "outline overview planned plan prepare preparing present report review reviewing right someone something start starting status "
           "summarise summarize summary task today tomorrow track update week work working write writing".split())
+DAYS = set("january february march april may june july august september october november december monday tuesday wednesday thursday friday saturday sunday "
+           "jan feb mar apr jun jul aug sep sept oct nov dec mon tue wed thu fri sat sun".split())
 NUMBERS = {w: str(n) for n, w in enumerate("zero one two three four five six seven eight nine ten eleven twelve".split())}
 NUMBERS.update(fifteen="15", twenty="20", thirty="30", forty="40", fifty="50", sixty="60", ninety="90")
 
@@ -48,6 +54,12 @@ def terms(text):
     return [stem(w) for w in WORD.findall(text.casefold()) if w not in STOP]
 
 
+def place(system):
+    """The tool a record came from, by its name and by what people call it."""
+    names = set(re.split(r"[\s_-]+", str(system or "").casefold())) | {str(system or "").casefold()}
+    return " ".join([str(system or ""), *(word for word, tools in PLACES.items() if names & set(tools.split()))])
+
+
 def passages(body):
     """Short stretches of a text that read on their own. A long line is cut at sentences."""
     out = [""]
@@ -69,7 +81,7 @@ class Index:
         self.docs, self.heads, self.where, self.lift = {}, {}, {}, frozenset()
         for i, r in self.rows.items():
             head = terms(" ".join([str(r.get("title") or ""), str(r.get("ref") or "")]))
-            rest = terms(" ".join([shown(r), str(r.get("next_step") or ""), str(r.get("stage") or ""), str(r.get("status") or ""), str(r.get("team") or ""), who(r)]))
+            rest = terms(" ".join([shown(r), str(r.get("next_step") or ""), str(r.get("stage") or ""), str(r.get("status") or ""), str(r.get("team") or ""), who(r), place(r.get("system"))]))
             self.heads[i], self.docs[i] = set(head), Counter(head * 3 + rest)
             for t in self.docs[i]:
                 self.where.setdefault(t, []).append(i)
@@ -139,6 +151,11 @@ class Index:
         for w in WORD.findall((str(self.rows[i].get("title")) + " " + self.shown(self.rows[i])).casefold()):
             full.setdefault(stem(w), w)
         return [full.get(t, t) for t in stems]
+
+
+def named(text):
+    """Names in a request, such as a project. A capital inside a sentence marks one: {stem: as written}."""
+    return {stem(w.casefold()): w for w in re.findall(r"(?<=[a-z0-9,] )[A-Z][^\W_]{2,}", text) if w.casefold() not in STOP | ASK | DAYS}
 
 
 def query(text, drop=()):
