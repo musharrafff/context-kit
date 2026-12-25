@@ -28,7 +28,7 @@ GONE = "[secret removed]"
 SHAPES = [("private key", re.compile(r"-----BEGIN [A-Z ]*PRIVATE KEY-----(?:.*?-----END [A-Z ]*PRIVATE KEY-----|.*)", re.S)),
           ("access token", re.compile(r"\beyJ[\w-]{6,}\.[\w-]{6,}\.[\w-]*")),
           ("API key", re.compile(r"\b(?:ntn_|secret_|sk-|[sr]k_(?:live|test)_|gh[pousr]_|github_pat_|glpat-|xox[a-z]-|xapp-|AKIA|ASIA|AIza|ya29\.|SG\.|"
-                                 r"lin_api_|hf_|npm_|pat-[a-z]{2}\d-|whsec_|shp(?:at|ss|pa)_|dop_v1_|sq0[a-z]{3}-)(?=[\w.-]{8})[\w.-]*\w")),
+                                 r"lin_api_|hf_|npm_(?!and_yarn)|pat-[a-z]{2}\d-|whsec_|shp(?:at|ss|pa)_|dop_v1_|sq0[a-z]{3}-)(?=[\w.-]{8})[\w.-]*\w")),
           ("password in a link", re.compile(r"(?<=://)[^\s/@:]+:[^\s/@]+(?=@)")),
           ("access token", re.compile(r"(?i)(?<=[?&#])(?:access_?token|id_?token|token|api_?key|key|secret|sig|signature|password|code)=[^\s&#\"'<>]{6,}")),
           # Letters in both cases with digits in two places: generated, whatever it is called. Links and paths keep their IDs.
@@ -40,6 +40,8 @@ LABEL = (r"(?:" + PASSWORD + r"|pass|creds|api[ _-]?key|apikey|(?:access|auth|re
 SEP = r"[\"'`]?\s*(?:[:=—–|]|->|=>)+\s*(?:bearer\s+|basic\s+)?[\"'`]?"
 VALUE = r"([^\s\"'`|<>,;]+)"
 PROSE = set("missing none null required invalid expired empty reset unknown changed wrong incorrect rejected needed yes no ok todo tbd n/a".split())
+# Code that names where a secret is kept holds no secret: process.env.API_KEY
+REFERENCE = re.compile(r"(?:process\.env\.|os\.environ(?:\.get)?[\[(]?|import\.meta\.env\.|secrets\.)[A-Za-z_]*[\])]?")
 # A label may follow an escaped line break when an agent stores raw JSON.
 WORD = re.compile(r"(?i)(?:(?<![a-z])|(?<=\\[nrt]))(?:" + LABEL + r"|bearer)(?![a-z])")
 # After a label: "password: x", then "api_key value: x", "the token for staging is x", a line of its own, "Bearer x".
@@ -64,6 +66,8 @@ DECISION = re.compile(r"\b(decision|decided|chose|chosen)\b", re.I)
 def _coded(value):
     """Looks generated: long enough and mixed, unlike a word, a date, an amount or a ticket code."""
     v = value.strip(".,;:!?()[]{}*_")
+    if REFERENCE.fullmatch(v):
+        return False
     if len(v) < 6 or "@" in v or "://" in v or re.fullmatch(r"[A-Za-z]{2,10}-\d{1,6}|[\d.,:/%$€£+-]+[A-Za-z]{0,2}|\d+-[a-z-]+", v):
         return False
     letters, digits = re.search(r"[A-Za-z]", v), re.search(r"\d", v)
@@ -97,7 +101,7 @@ def mask(text):
         for m, offset in found[:1]:
             value = m[1].rstrip(".)]}" if first is m else ".,;:!?)]}")
             at = label.end() + offset + m.start(1)
-            if value and GONE[1:7] not in value:
+            if value and GONE[1:7] not in value and not REFERENCE.fullmatch(value.rstrip(");")):
                 spans[at] = at + len(value)
                 kinds.add(re.sub(r"[ _-]+", " ", label[0].casefold()))
     for at in sorted(spans, reverse=True):

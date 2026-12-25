@@ -5,7 +5,6 @@ if sys.version_info < (3, 10):
 import argparse
 from datetime import date
 import io
-import shlex
 from collections import Counter, defaultdict
 import contextlib
 import csv
@@ -939,7 +938,8 @@ def answer(args):
 
 def guide():
     """The one next step, worked out from what is there. An agent repeats this until it says done."""
-    me=f'python3 "{ROOT/"kit.py"}"' if " " in str(ROOT) else f"python3 {ROOT/'kit.py'}"
+    quoted=lambda path:f'"{path}"' if " " in str(path) else str(path)
+    me=("py -3 " if os.name=="nt" else "python3 ")+quoted(ROOT/"kit.py")
     waiting=len(list((PRIVATE/"intake").glob("*.json")))
     if not (PRIVATE/"settings.json").exists():
         print(GUIDE["start"].format(me=me))
@@ -956,7 +956,7 @@ def guide():
             print(f"private/raw is not needed any more. It holds the originals, including any secret the kit took out of the records. Offer to delete it.\n")
         if old:
             print("Not read for a while: "+", ".join(old)+". Read what changed since then, save it and run add again. The same ids update the same records.\n")
-        print(GUIDE["use"].format(me=me,python=shlex.quote(sys.executable),server=shlex.quote(str(ROOT/"mcp_server.py")),graph=shlex.quote(str(PRIVATE/"graph.json"))))
+        print(GUIDE["use"].format(me=me,python=quoted(sys.executable),server=quoted(ROOT/"mcp_server.py"),graph=quoted(PRIVATE/"graph.json")))
 
 
 def connect_agent(level):

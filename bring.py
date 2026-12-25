@@ -30,7 +30,8 @@ NAMES = dict(
     title="title subject dealname task name summary topic objective headline displayname companyname question",
     text="description body bodytext content text notes note transcript messages comments thread details markdown plaintext summary keyresult snippet",
     status="status state dealstage stage lifecyclestage phase column resolution",
-    owner="owner assignee assignees assignedto dealowner hubspotowner accountowner lead responsible dri host author createdby user creator",
+    owner="owner assignee assignees assignedto dealowner hubspotowner accountowner lead responsible dri host",
+    author="author createdby user creator reporter requester",
     due="due duedate dueon deadline closedate targetdate launchdate publishon pubdate",
     date="date started startedat start starttime sentat ts time timestamp createdat created createdate createdtime publishedat",
     changed="updatedat updated lastmodifieddate hslastmodifieddate lastedited lastmodified modified modifiedat lastactivity",
@@ -59,11 +60,11 @@ CLOSED = re.compile(r"(?i)\b(done|closed|complete[d]?|cancel+ed|merged|shipped|r
                     r"wont ?(?:do|fix)|won't (?:do|fix)|closedwon|closedlost|finished|live)\b")
 NOISE = re.compile(r"(?i)^(?:_.*|.*(?:avatar|icon|cover|color|colour|locale|etag|cursor|checksum|hash|reactions?|node_?id|_?url|url_.*|links?|self|object|type|gid|uuid)|.*_url|.*_count|"
                    r"id|archived|in_trash|locked|has_more|position|sort.*)$")
-CLOCK = re.compile(r"^\[[^\]]*\] ")
+CLOCK = re.compile(r"^\[[^\]]*\] (?:[^:\s][^:]{0,40}: )?")
 # Places few people can open, by how they are named. Too strict is easy to undo. Too open is not.
 CLOSED_PLACE = re.compile(r"(?i)(?<![a-z])(leadership|exec(?:utive)?s?|board|founders?|legal|hr|human resources|people ops|payroll|salar(?:y|ies)|compensation|m&a|acquisitions?|"
                           r"restricted|confidential|private|finance-private|investors?)(?![a-z])")
-CLOSED_TEXT = re.compile(r"(?i)strictly confidential|leadership only|board only|confidential\s*[-—:.]|do not (?:share|forward|distribute)|not for (?:wider )?distribution|need-to-know|need to know basis")
+CLOSED_TEXT = re.compile(r"(?i)strictly confidential|leadership only|board only|confidential\s*[-—:.]|(?:do not|don't) (?:share|forward|distribute)(?=\W*(?:$|\n|[.!;:)]|this|these|it\b|outside|extern|beyond|with|further|wide|public|before|until|yet))|not for (?:wider )?distribution|need-to-know|need to know basis")
 PRIVATE = re.compile(r"(?i)^(?:private|confidential|restricted|internal ?only|secret|hidden)$")
 
 
@@ -90,7 +91,8 @@ class _Text(HTMLParser):
 
 
 def untag(text):
-    """HTML as plain text. Anything else stays as it is."""
+    """HTML as plain text, without the comments that no reader sees. Anything else stays as it is."""
+    text = re.sub(r"<!--.*?(?:-->|\Z)", "", text, flags=re.S)
     if not re.search(r"</?(?:p|div|br|span|li|ul|h\d|table|a|html|body)\b[^>]*>", text, re.I):
         return text
     reader = _Text()
@@ -231,7 +233,7 @@ def guess(where, rows):
     """What the rows of one file are. The fields decide, then the name of the file or folder."""
     fields = Counter(slim(k) for r in rows[:200] for k, v in flat(r).items() if v not in (None, "", [], {}))
     has = lambda *names: any(fields[n] * 2 >= min(len(rows), 200) for n in names)
-    if has("messages", "transcript", "comments") and not has("identifier", "pullrequest"):
+    if has("messages", "transcript"):
         return "Source"
     for word in [w for part in reversed(where) for w in reversed(re.findall(r"[a-z]+", re.sub(r"([a-z])([A-Z])", r"\1 \2", part).casefold()))]:
         for kind, words in KINDS:
@@ -264,6 +266,7 @@ def convert(row, kind, system, level):
     code = next((c for k in (raw, row) if CODE.fullmatch(c := plain(pick(k, "code", used)))), "")
     if code:
         ident = code
+    repo = None
     if isinstance(raw.get("number"), int) and (repo := re.search(r"github\.com/([\w.-]+/[\w.-]+)/", str(raw.get("html_url") or raw.get("url") or ""))):
         ident = f"{repo[1]}#{raw['number']}"
     title = next((plain(v) for v in row.values() if isinstance(v, dict) and v.get("type") == "title"), "") or plain(pick(row, "title", used))
@@ -278,14 +281,16 @@ def convert(row, kind, system, level):
     channel = plain(row.get("channel") or row.get("channel_name"))
     when = day(pick(row, "date", used))
     if not title and channel:
-        title = f"{channel}: {re.sub(CLOCK, '', lines[0]) if lines else when}"
+        title = f"{channel.lstrip('#')}: {re.sub(CLOCK, '', lines[0]) if lines else when}"
     title = " ".join((title or re.sub(r"^#+\s*", "", lines[0] if lines else "") or ident).split())
     link = next((v for v in (plain(pick(raw, "url", used)), plain(pick(row, "url", used))) if re.fullmatch(r"https?://[^\s<>]{1,1990}", v)), "")
     status = plain(pick(row, "status", used))
-    if raw.get("merged_at") or (isinstance(raw.get("pull_request"), dict) and raw["pull_request"].get("merged_at")):
+    if raw.get("merged_at") or raw.get("mergedAt") or (isinstance(raw.get("pull_request"), dict) and raw["pull_request"].get("merged_at")):
         status = "Merged"
     changed = day(pick(row, "changed", used))
     owner = plain(pick(row, "owner", used))
+    if not owner and (kind in ("Source", "Content") or "/pull/" in link or "/merge_requests/" in link):
+        owner = plain(pick(row, "author", used))  # Whoever reports an issue does not own it. Whoever opens a change does.
     due, priority, step = day(pick(row, "due", used)), plain(pick(row, "priority", used)), plain(pick(row, "next_step", used))
     rest = [(k, v) for k, v in row.items() if k not in used and not NOISE.match(k) and v not in (None, "", [], {}, False)]
     extra = [f"{str(k).replace('_', ' ').strip().capitalize()}: {said[:400]}" for k, v in rest if (said := day(v) or plain(v)) and not re.fullmatch(r"[0-9a-f-]{24,}|\d{9,}", said)]
@@ -301,6 +306,8 @@ def convert(row, kind, system, level):
         record.update(kind="source", people=[])
     else:
         record.update(kind="item", type=kind, status=status[:60], owner=owner[:200], due=due, next_step=step[:300], people=[], links=[], date=when if kind != "Meeting" else when)
+        if repo:  # "Closes #12" means number 12 in the same repository.
+            record["links"] = [f"{access.slug(system)}/{repo[1]}#{n}".casefold() for n in dict.fromkeys(re.findall(r"(?<![\w/&])#(\d{1,7})\b", title + "\n" + text)) if int(n) != raw["number"]][:60]
         if priority and not re.fullmatch(r"\d+", priority):
             extra.append(f"Priority: {priority}")
     everyone = [m.casefold() for m in dict.fromkeys(MAIL.findall(json.dumps(raw, ensure_ascii=False)))]
