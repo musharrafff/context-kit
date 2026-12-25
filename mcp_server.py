@@ -38,7 +38,7 @@ TOOLS = [
                    "security page and check what engineering has shipped."},
           "person": {"type": "string", "description": "Name of the person you work for, to include their own open work."}}, ["task"]),
     tool("overview", "The whole company at a glance. Company, record counts, freshness, verification totals and knowledge gaps.", {}),
-    tool("search", "Find records by words in their title, text or fields. Returns Keys for the other tools. Use one or two words or a ticket code. "
+    tool("search", "Find records by what they say, best match first, with the passage that matches. Plain words, names or a ticket code. "
          "Before you answer no, none or unknown, try at least two different wordings.",
          {"query": TEXT, "kind": {"type": "string", "description": "A record type from overview, such as Account, Source, Task, Project or Campaign."},
           "system": {"type": "string", "description": "The tool a record lives in, such as Linear or HubSpot."},
@@ -81,6 +81,7 @@ FINISH = tool("finish_collection", "Call once after reading a system, even when 
 class Server:
     def __init__(self, path, intake=None, notes=None):
         self.path, self.intake, self.notes = path, intake, notes
+        self.seen = None
         self.tools = TOOLS + ([FINDING] if notes else []) + ([PLAN, STAGE, FINISH, SUGGEST] if intake else [])
 
     def graph(self):
@@ -88,7 +89,19 @@ class Server:
             raise ValueError("No snapshot yet. Build it with python3 kit.py run.")
         if self.path.stat().st_size > briefs.MAX_BYTES:
             raise ValueError("Snapshot exceeds 64 MiB.")
-        return json.loads(self.path.read_text(encoding="utf-8"))
+        stat = self.path.stat()
+        stamp = (stat.st_mtime_ns, stat.st_size)
+        if not self.seen or self.seen[0] != stamp:
+            graph = json.loads(self.path.read_text(encoding="utf-8"))
+            self.seen = [stamp, graph, None]
+        return self.seen[1]
+
+    def index(self, graph, rows):
+        """Built once per snapshot, so later questions are quick."""
+        if not self.seen or self.seen[1] is not graph:
+            return briefs.prepare(rows, graph.get("audience"))
+        self.seen[2] = self.seen[2] or briefs.prepare(rows, graph.get("audience"))
+        return self.seen[2]
 
     def line(self, row, graph):
         out = dict(briefs.summary(row), **briefs.dates(row, graph))
@@ -122,23 +135,27 @@ class Server:
 
     def search(self, graph, rows, args):
         asked = dict(args, owner=briefs.owner(args.get("owner") or ""))
-        kept = []
-        for r in rows.values():
+        def keep(r):
             who = briefs.owner(r.get("owner"))
-            if any(asked.get(a) and str(asked[a]).casefold() != (who if a == "owner" else str(r.get(k, ""))).casefold()
-                   for a, k in (("kind", "kind"), ("team", "team"), ("owner", "owner"), ("check", "review_state"), ("system", "system"))):
-                continue
-            kept.append(r)
-        found, partial = briefs.find(briefs.index(kept), str(args.get("query", "")))
-        out = dict(total=len(found), records=[self.line(r, graph) for r in found[:args.get("limit", 15)]])
-        if partial:
-            out["partial"] = "No record holds every word. These hold some of them, best first. Search again with one or two names."
+            return not any(asked.get(a) and str(asked[a]).casefold() != (who if a == "owner" else str(r.get(k, ""))).casefold()
+                   for a, k in (("kind", "kind"), ("team", "team"), ("owner", "owner"), ("check", "review_state"), ("system", "system")))
+        words, limit = str(args.get("query", "")), args.get("limit", 10)
+        if not briefs.recall.query(words):  # Filters alone list everything they match.
+            kept = sorted((r for r in rows.values() if keep(r)), key=lambda r: (-len(r["links"]), r["title"]))
+            return dict(total=len(kept), records=[self.line(r, graph) for r in kept[:limit]])
+        ix = self.index(graph, rows)
+        found, asked = briefs.seek(ix, words, keep)
+        out = dict(total=len(found), records=[dict(self.line(rows[i], graph), says=ix.quote(i, asked, briefs.clean, 1 if k > 4 else 2))
+                                              for k, i in enumerate(found[:limit])])
+        have = set().union(*(ix.docs[i] for i in found[:limit])) if found else set()
+        if found and (missing := [w for w in dict.fromkeys(briefs.recall.WORD.findall(words.casefold())) if w not in briefs.recall.STOP and briefs.recall.stem(w) not in have]):
+            out["not_found"] = "None of these mention: " + ", ".join(missing) + ". Try another word for it before you say it does not exist."
         elif not found:
             out["empty"] = "Nothing for this wording. Try a name, a ticket code or another word for it before you say it does not exist."
         return out
 
     def start_work(self, graph, rows, args):
-        return briefs.start(graph, args.get("task"), args.get("person") or "")
+        return briefs.start(graph, args.get("task"), args.get("person") or "", self.index(graph, rows))
 
     def share_finding(self, graph, rows, args):
         def line(field, size):

@@ -7,6 +7,8 @@ from pathlib import Path
 import re
 import sys
 
+sys.path.insert(0, str(Path(__file__).resolve().parent))  # Also when Python runs isolated.
+import recall
 
 DEMO = Path(__file__).resolve().parent / "preview" / "graph.json"
 BUNDLED = DEMO.parent.parent / "MakeHuman demo.html"
@@ -354,6 +356,17 @@ def index(rows):
                        owner(r.get("owner"))]).casefold()) for r in rows]
 
 
+def seek(ix, query, keep=lambda r: True):
+    """Ranked records for a few words. Returns (ids, words). A ticket code comes first when it is asked for."""
+    asked = recall.query(query)
+    codes = {w.casefold() for w in re.findall(r"[\w@.-]+", query)}
+    names = codes and all(re.fullmatch(r"[a-z][a-z0-9]*-\d+", c) for c in codes)
+    # A bare ticket code means that ticket and whatever mentions it, not every text with the same number.
+    ranked = [i for _, i in ix.rank(asked, keep) if not names or any(c in (ix.rows[i]["title"] + " " + str(ix.rows[i].get("body"))).casefold() for c in codes)]
+    exact = [i for i, r in ix.rows.items() if keep(r) and (i.casefold() in codes or str(r.get("ref") or "").casefold() in codes - {""})]
+    return list(dict.fromkeys([*exact, *ranked])), asked
+
+
 def find(entries, query):
     """Records holding every word, best first. Otherwise the ones holding some. Returns (records, partial)."""
     words = re.findall(r"[\w@.-]+", query.casefold())
@@ -407,12 +420,87 @@ def _further(rows, task, shown, ended, busy):
     return out
 
 
-NEXT = ("Call brief or record with an id before relying on a detail. This packet is a first look, not everything. Open what search_next found, and search "
+NEXT = ("Call brief or record (or kit.py open) with an id before relying on a detail. This packet is a first look, not everything. Open what search_next found, and search "
         "again in other words, before you say no, none, unknown or nothing is blocking. Cite ids and give the date of what you rely on. "
         "Copy any OLD DATA warning into your answer exactly as written, in bold. Check already_on_it before starting something new.")
 
 
-def start(graph, task, person=""):
+HEADER = re.compile(r"\A(?:# [^\n]*\n+|Access: [^\n]*\n+|Imported from [^\n]*\n+)+")
+
+
+def _said(row):
+    """What a record says, without the lines an import puts around it. Date, tool and title are fields of their own."""
+    text = HEADER.sub("", str(row.get("body") or "").partition("\n\nTeam notes\n")[0])
+    return re.sub(r"\n\nPeople\n(?:\S+@\S+\n*)+(?:https?://\S+\s*)?\Z", "", text)
+
+
+def prepare(rows, audience=""):
+    """The passage index and the names in it. A server builds this once per snapshot."""
+    kept = {i: r for i, r in rows.items() if clean(r.get("status")).casefold() != "suggested" and r["kind"] not in ("Brief", "Topic")
+            and i != "audit" and not i.startswith("review-topic-")}
+    ix = recall.Index(kept.values(), _said, who=lambda r: owner(r.get("owner")))
+    ix.people = {t for r in rows.values() for v in (r["title"] if r["kind"] == "Contact" else "", owner(r.get("owner"))) for t in recall.terms(v)}
+    ix.accounts = {i: set(recall.terms(r["title"])) for i, r in kept.items() if r["kind"] == "Account"}
+    # Decisions that only this audience can read are the ones nobody else's agent will bring up.
+    own = {i for i, r in kept.items() if audience and r.get("access") == audience and r["kind"] in NOTES}
+    ix.lift = own if len(own) * 4 < len(kept) else frozenset()
+    # A name two customers share, such as Meridian Foods and Meridian Pharma, stands for neither.
+    first = [recall.terms(r["title"])[:1] for r in kept.values() if r["kind"] == "Account"]
+    ix.short = {i: t[0] for i in ix.accounts if (t := recall.terms(kept[i]["title"])) and first.count(t[:1]) == 1}
+    return ix
+
+
+def _about_other(ix, rows, i, account):
+    """The record is about another customer."""
+    linked = {o for o in rows[i].get("links", ()) if o in ix.accounts}
+    return bool(linked) and account not in linked or any(o != account and ix.short.get(o) in ix.heads[i] for o in ix.accounts)
+
+
+def likely(ix, rows, account, ended, skip=(), n=4):
+    """Open work that seems to answer what this customer said, though nothing links the two.
+
+    For an article, campaign or task it is the open work its own text depends on, such as a claim that is not true yet.
+    """
+    notes = [i for i, r in ix.rows.items() if r["kind"] in NOTES and (account in r["links"] or i in rows[account]["links"])] if account in ix.accounts else [account]
+    others = [i for i, r in ix.rows.items() if i.startswith("item-") and i not in skip and r["kind"] not in ("Account", "Meeting", "Deal")
+              and i != account and account not in r["links"] and i not in rows[account]["links"] and not ended(r)
+              and (account not in ix.accounts or not _about_other(ix, rows, i, account))]
+    return ix.bridge(notes, others, ix.people | ix.accounts.get(account, set()), n)
+
+
+def _likely(ix, rows, graph, found):
+    out = []
+    for _, i, note, words in found:
+        r = rows[i]
+        line = dict(summary(r), **{k: clip(v, 60) for k in ("owner", "due", "team") if (v := field(r, k))})
+        if re.fullmatch(r"[A-Za-z][A-Za-z0-9]*-\d+", str(r.get("ref") or "")):
+            line["ref"] = r["ref"]
+        if not field(r, "owner"):
+            line["owner"] = "nobody"
+        out.append(dict(line, says=ix.quote(i, dict.fromkeys(ix.docs[note], 1), clean),
+                        because=dict(id=note, title=clip(clean(rows[note]["title"]), 80), says=ix.quote(note, dict.fromkeys(words, 1), clean))))
+    return out
+
+
+def _asked(ix, rows, i, n=3):
+    """Customers who described the problem this work solves."""
+    if i not in ix.rows or not i.startswith("item-") or any(o in ix.accounts for o in rows[i].get("links", ())):
+        return []
+    skip, out = ix.people | {t for a in ix.accounts.values() for t in a}, {}
+    for _, note in ix.rank(dict.fromkeys(ix.heads[i] - skip, 1), lambda r: r["kind"] in NOTES)[:12]:
+        who = [a for a in rows[note]["links"] if a in ix.accounts]
+        if len(who) == 1 and (hit := ix.bridge([note], [i], skip)):
+            out.setdefault(who[0], (hit[0][0], note, hit[0][3]))
+    return [dict(id=a, title=clip(clean(rows[a]["title"]), 80), note=note, says=ix.quote(note, dict.fromkeys(words, 1), clean))
+            for a, (_, note, words) in sorted(out.items(), key=lambda x: -x[1][0])[:n]]
+
+
+def _ended(graph):
+    closed = {"done", "closed", "complete", "completed", "cancelled", "canceled", *(str(x).casefold() for x in graph.get("done") or [])}
+    return lambda r: clean(r.get("status")).casefold() in closed | {str(x).casefold() for x in ((graph.get("kinds") or {}).get(r["kind"]) or {}).get("done", [])}
+
+
+def start(graph, task, person="", ix=None):
     """Everything an agent should know before starting a task, in one bounded packet.
 
     Finds the records the task is about, then follows connections up to two steps, so work in
@@ -467,8 +555,7 @@ def start(graph, task, person=""):
             total[i] = total.get(i, 0) + score
         wave = ahead
     order = sorted(total, key=lambda i: (-total[i], i))
-    closed = {"done", "closed", "complete", "completed", "cancelled", "canceled", *(str(x).casefold() for x in graph.get("done") or [])}
-    ended = lambda r: clean(r.get("status")).casefold() in closed | {str(x).casefold() for x in ((graph.get("kinds") or {}).get(r["kind"]) or {}).get("done", [])}
+    ended = _ended(graph)
 
     def line(i):
         r = rows[i]
@@ -501,18 +588,46 @@ def start(graph, task, person=""):
         if len(calls) > 6:
             crowded.append(rows[i]["title"])
             busy.append(f"{clean(rows[i]['title'])} has {len(calls)} calls, notes or documents and only the closest are here. Search for its name with kind Source to see the rest.")
+    # Then by what each record says. Links find what people connected, passages find what they wrote.
+    ix = ix or prepare(rows, graph.get("audience"))
+    about = {t for i in named for t in ix.accounts.get(i, ())}
+    asks, wide = recall.query(task), recall.query(task, about | ix.people)
+    ranked = ix.rank(asks) if direct else []
+    best = {i: s / ranked[0][0] for s, i in ranked}
+    near = {o for i in named for o in links[i]}
+    notes_ = lambda r: r["kind"] in NOTES
+
+    def merge(linked, said, n):
+        """Both lists by position, so neither can drown out the other."""
+        place = {}
+        for rows_ in (linked, said):
+            for k, i in enumerate(rows_):
+                place[i] = place.get(i, 0) + 1 / (2 + k)
+        return sorted(place, key=lambda i: (-place[i] - (0.1 if i in near else 0), i))[:n]
+    evidence = merge(evidence, [i for _, i in ranked if notes_(rows[i]) and best[i] >= 0.3][:12], 7)
+    # What the task needs besides the customer it names, such as a policy or a price change.
+    general = [i for s, i in ix.rank(wide, notes_) if i not in evidence][:3] if direct and named else []
+    evidence += general
+    work = merge(work, [i for _, i in ranked if i.startswith(("item-", "native-")) and best[i] >= 0.35][:8], 10)
     accounts, topics = pick(lambda r: r["kind"] == "Account", 5), pick(lambda r: r["kind"] == "Topic", 4)
     # A customer waiting on the main work matters, however many other records that work touches.
     accounts += [i for i in order if rows[i]["kind"] == "Account" and i not in accounts and links[i] & set(work[:4])][:5 - len(accounts)]
+    accounts += [i for s, i in ranked if rows[i]["kind"] == "Account" and i not in accounts and best[i] >= 0.6][:5 - len(accounts)]
     shown = {*work, *evidence, *accounts}
+    main = named or [i for i in accounts if best.get(i, 0) >= 0.6] or [i for i in work if i.startswith("item-") and best.get(i, 0) >= 0.7]
+    found = sorted((x for a in main[:3] for x in likely(ix, rows, a, ended, shown)), key=lambda x: -x[0])
+    matter = _likely(ix, rows, graph, [x for k, x in enumerate(found) if x[1] not in {y[1] for y in found[:k]}][:5])
+    shown |= {m["id"] for m in matter}
     people = {}
     for i in [*work, *accounts]:
         if (name := field(rows[i], "owner")) and not ended(rows[i]):
             people.setdefault(name, []).append(clip(clean(rows[i]["title"]), 80))
     out = dict(task=clip(clean(task), 300), updated=graph.get("updated"), audience=graph.get("audience") or "Full workspace",
                accounts=[line(i) for i in accounts],
-               work=[dict(line(i), text=clip(excerpt(rows[i]), 240)) for i in work],
-               evidence=[dict(line(i), excerpt=excerpt(rows[i]), check=rows[i].get("review_state", "Unknown")) for i in evidence],
+               work=[dict(line(i), text=ix.quote(i, asks, clean) if i in ix.rows else clip(excerpt(rows[i]), 240)) for i in work],
+               may_matter=matter,
+               evidence=[dict(line(i), excerpt=ix.quote(i, wide if i in general else asks, clean, 3 if k < 3 else 2 if k < 6 else 1),
+                              check=rows[i].get("review_state", "Unknown")) for k, i in enumerate(evidence)],
                themes=[summary(rows[i]) for i in topics],
                already_on_it=[dict(person=p, records=t[:4]) for p, t in list(people.items())[:8]],
                changed=[dict(id=c["id"], change=c.get("change", "")) for c in ((graph.get("changes") or {}).get("items") or []) if c.get("id") in shown])
@@ -520,6 +635,9 @@ def start(graph, task, person=""):
         mine = [i for i, r in rows.items() if _named(person, r.get("owner")) and not ended(r)]
         mine.sort(key=lambda i: (rows[i].get("due") or "9999", i))
         out["your_open_work"] = [line(i) for i in mine[:10]]
+        for row in out["your_open_work"]:
+            if asked := _asked(ix, rows, row["id"]):
+                row["customers_who_raised_it"] = asked
     out["search_next"] = [dict(query=q, finds=[dict(summary(rows[i]), **dates(rows[i], graph)) for i in found])
                           for q, found in _further(rows, task, {*shown, *topics}, ended, crowded)] if direct else []
     notes = busy
@@ -557,6 +675,45 @@ def retrieve(graph, args):
     if (args.id or query) and len(matches) == 1:
         return build(rows, matches[0]["id"], args.evidence_limit, graph)
     return dict(notice=NOTICE, warnings=stale(graph), total=len(matches), matches=matches[:args.limit])
+
+
+def text(data):
+    """Any tool answer as short plain text, for an agent that runs commands."""
+    out = list(data.get("warnings", ()))
+
+    def head(r):
+        bits = [r.get("ref"), r["kind"], r.get("status"), r.get("owner") and "owner " + r["owner"], r.get("due") and "due " + r["due"], r.get("stage"),
+                r.get("date"), r.get("system"), r.get("check") if r.get("check") not in (None, "Unknown", "Unchecked") else None, r.get("warning"), f"[{r['id']}]"]
+        return f"- {r['title']} | " + " | ".join(str(b) for b in bits if b)
+
+    def block(name, rows, body):
+        if rows:
+            out.extend(["", "## " + name])
+        for r in rows:
+            out.append(head(r))
+            out.extend("  " + line for line in body(r) if line)
+    if "task" in data:
+        block("Customers and companies", data["accounts"], lambda r: [r.get("because")])
+        block("Work on this", data["work"], lambda r: [r.get("because"), r["text"]])
+        block("Probably related. Nobody linked these, so judge for yourself", data["may_matter"],
+              lambda r: [r["says"], f"Because {r['because']['title']} [{r['because']['id']}] says: {r['because']['says']}"])
+        block("What people said and wrote", data["evidence"], lambda r: [r["excerpt"], r.get("link")])
+        if data["already_on_it"]:
+            out += ["", "## Already on it", *(f"- {p['person']}: {'; '.join(p['records'])}" for p in data["already_on_it"])]
+        block("Your person's open work", data.get("your_open_work", []),
+              lambda r: [f"Raised by {c['title']} [{c['note']}]: {c['says']}" for c in r.get("customers_who_raised_it", [])])
+        if data["search_next"]:
+            out += ["", "## Search next", *(f"- {s['query']} (finds {'; '.join(f['title'] for f in s['finds'])})" for s in data["search_next"])]
+        out += ["", *data["notes"], "", data["next"]]
+    elif "records" in data:
+        out.append(f"{data['total']} records, best first.")
+        out += [data[k] for k in ("not_found", "empty") if k in data]
+        block("Found", data["records"], lambda r: [r.get("says"), r.get("link")])
+    else:
+        out += [head(data), data.get("link", ""), "", data["text"], data.get("more", "")]
+        if data.get("connections"):
+            out += ["", "## Connections", *(f"- {c['kind']}: {c['title']} [{c['key']}]" + (f". {c['why']}" if c["why"] else "") for c in data["connections"])]
+    return "\n".join([*out, "", data.get("notice", NOTICE)]).strip()
 
 
 def literal(text):

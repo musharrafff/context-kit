@@ -1,5 +1,7 @@
 # Build this for your company
 
+**Start with `python3 kit.py next`.** It asks the person three things, takes whatever their tools export and gives you a working context in minutes. Nothing below is needed for that. Come here when the company wants more: the context in Notion for everyone, boards read directly from Notion, its own record types and stages, departments, or the shared Requests board. Records you already added stay. `private/stack.json` and the record types in `private/settings.json` were written for you, so Steps 2 to 5 become a review of them.
+
 You are an AI agent. Someone gave you this repository and asked for the same thing at their company. This file is your brief.
 
 The repository is a worked example plus a small engine. **Do not install the example.** MakeHuman, its customers and its boards are invented. Your job is to study the workspace this company already runs on, then build a context engine and a map around it. Expect them to have a Notion workspace with task boards and databases, an issue tracker such as Linear or Jira, a CRM such as HubSpot or Salesforce, a CMS, call recordings, and automations between them. They keep all of it. You add the layer that connects it.

@@ -17,6 +17,31 @@ Notion boards, Linear, HubSpot, CMS, calls
         one page per access level, with the map on it
 ```
 
+## Start
+
+Give this to an agent that can run commands, such as Claude Code, Codex or Cursor:
+
+> Set up Context Kit for me. Clone https://github.com/musharrafff/context-kit, run `python3 kit.py next` in it, and do what it says.
+
+That is the whole setup. The agent asks what your company is called, which tools it may read, and what only a few people may see. It reads them, shows you a summary, and adds the records after you agree. Then it tries the result on something you are working on, and offers to connect your agent so it checks the context before every task.
+
+It needs Python 3.10 or newer and nothing else. No account, no server, no Notion. Everything stays in the `private` folder on your computer.
+
+What it runs, if you prefer to do it yourself:
+
+| Command | What it does |
+|---|---|
+| `python3 kit.py init "Company name"` | Creates your private folder |
+| `python3 kit.py add FILES` | Reads exports or API results from any tool, works out what each one is, and shows a summary. JSON, JSON Lines, CSV, Markdown, HTML and text all work, with any field names |
+| `python3 kit.py add --approve` | Adds them and builds the map |
+| `python3 kit.py ask "Prepare the Oak renewal"` | Tells an agent what the company knows about a task |
+| `python3 kit.py find "words"` | Searches everything, with the passage that matches |
+| `python3 kit.py next` | Says what to do next, at any point |
+
+Add the same files again later and the same records are updated. Put each tool in a folder with its name, such as `linear/issues.json`. Whatever looks like it belongs to leadership, HR or legal is kept from the Team copy until you say otherwise.
+
+**For a team**, you can put the same context on a page in your Notion, so nobody installs anything. The rest of this page describes that.
+
 Your boards stay exactly as they are. Context Kit adds a page with a database and the map beside them, one for each access level you need. Notion's own sharing decides who opens which.
 
 ## What an agent gets
@@ -30,6 +55,7 @@ At the start of a task the agent opens the context page in Notion, searches for 
 
 None of that was in the request. The fix is in Linear, the article is in the CMS and the customer is in HubSpot. The agent found it because the records are connected.
 
+- **It connects what nobody linked.** A customer says "the alert came 14 minutes late". The ticket that fixes it never names the customer. The agent gets both, with the two quotes side by side, marked as probably related.
 - **It works across the team.** Agents see who is already on something before they start it again.
 - **What one agent learns, the others can use.** It can hand back a decision or a customer answer. It adds a row marked Review, which every agent can find and a person can check.
 - **Answers can be checked.** Each fact has an id, a date and a link to the original, and agents are told to say when nobody has verified it.
@@ -51,9 +77,9 @@ The instructions it follows are pages in Notion, with versions, test calls and a
 
 **See an example first.** Download the folder and open [MakeHuman demo.html](MakeHuman%20demo.html) for the map or [MakeHuman workspace.html](MakeHuman%20workspace.html) for daily work. Both run offline. They show a fictional company with a Notion task board, Linear, HubSpot, a website CMS and customer calls. MakeHuman and its product, Compass, are invented and have no link to the MakeHuman 3D character project. It is a sample of the result, not something to install. To see what an agent gets, run `python3 briefs.py --demo --start "Draft the security page for marketing"`.
 
-## Build yours
+## Build it around your Notion
 
-Give this to an agent that can run commands and is connected to your tools, such as Claude Code or Codex:
+Start as above. When you want the context in Notion for the whole team, with your own record types, stages and scheduled updates, give this to the agent:
 
 > Read ADAPT.md in [this repository] and build the same thing for [company], around the tools we already use. You may look at [Notion, Linear, HubSpot, ...]. Show me your plan before you read any records.
 

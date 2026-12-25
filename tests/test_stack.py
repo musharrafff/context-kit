@@ -342,7 +342,7 @@ class Existing(Company):
         self.update()
         server = mcp_server.Server(self.folder / "graph.json")
         found = server.call("search", dict(query="what is stopping the Blue Oak launch"))
-        self.assertIn("partial", found)
+        self.assertIn("stopping", found["not_found"])
         self.assertIn("Blue Oak", found["records"][0]["title"])
         self.assertEqual(server.call("search", dict(query="xylophone"))["total"], 0)
 

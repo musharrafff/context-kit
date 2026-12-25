@@ -114,6 +114,7 @@ class CliTests(unittest.TestCase):
         temp = tempfile.TemporaryDirectory()
         self.addCleanup(temp.cleanup)
         self.base = Path(temp.name)
+        shutil.copy(Path(briefs.__file__).with_name("recall.py"), self.base)
         self.script = self.base / "briefs.py"
         shutil.copyfile(briefs.__file__, self.script)
         self.path = self.base / "preview" / "graph.json"
@@ -140,7 +141,7 @@ class CliTests(unittest.TestCase):
         self.assertFalse(data["conflicts"])
         self.assertIn("0 matches", self.cli("--demo", "--id", "a", "--team", "Marketing").stdout)
         self.assertEqual(before, self.path.read_bytes())
-        self.assertEqual(set(self.base.rglob("*")), {self.script, self.path, self.path.parent})
+        self.assertEqual(set(self.base.rglob("*")), {self.script, self.base / "recall.py", self.path, self.path.parent})
 
     def test_markdown_literal_untrusted_evidence(self):
         graph = fixture()
