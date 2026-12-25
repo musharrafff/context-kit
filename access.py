@@ -188,8 +188,10 @@ def resolve(rows, given, cfg):
     for n in rows if hidden else ():
         if not (n["kind"] in NOTES or n["id"].startswith(("item-", "notion-"))):
             continue
-        text = n["title"] + "\n" + n["body"]
-        found = [told[i][0] for i in n["links"] if i in told] + [level for level, name in told.values() if name and name.search(text)]
+        text = _text(n)
+        low = _fold(text)  # Nearly every name is absent, and a plain check says so far faster than a pattern.
+        found = [told[i][0] for i in n["links"] if i in told] + [level for level, (words, name) in told.values()
+                                                                 if words and any(w in low for w in words) and name.search(text)]
         if n["kind"] not in NOTES:
             found.append(linked.get(n["id"], ""))
         n["access"] = tight(n["access"], *found)
@@ -203,6 +205,11 @@ def resolve(rows, given, cfg):
                 seen = [by_id[i]["access"] for i in n["links"] if i in by_id]
                 n["access"] = tight(n["access"], *(seen or [opts["default"]]))
     return rows
+
+
+def _fold(text):
+    """Folds at least every pair of letters that a pattern ignoring case treats as one."""
+    return text.replace("İ", "i").replace("ı", "i").casefold()
 
 
 def _text(n):
@@ -295,7 +302,7 @@ def _names(n):
         words = []
     if re.fullmatch(r"[A-Za-z][A-Za-z0-9]*-\d+", str(n.get("ref") or "")):
         words.append(n["ref"])
-    return re.compile(r"(?i)(?<!\w)(?:" + "|".join(map(re.escape, words)) + r")(?!\w)") if words else ""
+    return [_fold(w) for w in words], re.compile(r"(?i)(?<!\w)(?:" + "|".join(map(re.escape, words)) + r")(?!\w)") if words else None
 
 
 def allowed(rows, level, cfg):
