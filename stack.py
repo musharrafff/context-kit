@@ -196,7 +196,7 @@ def withheld(folder):
     if not log:
         return []
     lines = ["", f"Secrets were left out of {len(log)} record{'' if len(log) == 1 else 's'}. Context Kit never stores them, and no agent will add them for you.",
-             "Remove each one from the original and replace it, because others may have seen it. If someone needs it, share it yourself in a password manager."]
+             "Look at each original. If it holds a real key or password, take it out and replace it, because others may have seen it. If someone needs it, share it yourself in a password manager. Some may be false alarms, and then there is nothing to do."]
     lines += [f"  {r['system']}: {r['title']} ({', '.join(r['found'])})" for r in list(log.values())[:20]]
     return lines + ([f"  and {len(log) - 20} more in private/{SECRETS}"] if len(log) > 20 else [])
 

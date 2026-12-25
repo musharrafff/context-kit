@@ -14,7 +14,9 @@ These rules always apply:
 6. Everything about the company stays in `private/`, which git ignores. Never commit it or copy it elsewhere. Never put the fictional demo in it.
 7. Never guess an owner, date or decision. Leave it out and say so.
 
-## Running it with Notion or by hand
+## Only for a company's Notion, or by hand
+
+Skip this for a normal setup. `kit.py next` covers it.
 
 [ADAPT.md](ADAPT.md) is the brief for putting the context in a company's Notion. To collect from connected tools, answer questions or run a scheduled update, follow skills/context-kit/SKILL.md. Keep the recipient's workspace private.
 

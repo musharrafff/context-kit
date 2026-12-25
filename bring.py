@@ -8,12 +8,15 @@ from collections import Counter
 import csv
 from datetime import date, datetime, timezone
 from html import unescape
+from hashlib import sha256
 from html.parser import HTMLParser
 import json
 from pathlib import Path
 import re
+import time
 
 import access
+import briefs
 from engine import key as record_key, records
 import intake
 import stack
@@ -33,10 +36,10 @@ NAMES = dict(
     status="status state dealstage stage lifecyclestage phase column resolution",
     owner="owner assignee assignees assignedto dealowner hubspotowner accountowner lead responsible dri host",
     author="author createdby user creator reporter requester",
-    due="due duedate dueon deadline closedate targetdate launchdate publishon pubdate",
-    date="date started startedat start starttime sentat ts time timestamp createdat created createdate createdtime publishedat",
-    changed="updatedat updated lastmodifieddate hslastmodifieddate lastedited lastmodified modified modifiedat lastactivity",
-    url="url htmlurl permalink weburl link webviewlink shorturl",
+    due="due duedate dueat dueon deadline scheduledat scheduledfor closedate targetdate launchdate publishon pubdate postdate",
+    date="date started startedat start starttime sentat ts time timestamp createdat created createdate createdtime publishedat added dateadded senton",
+    changed="updatedat updated lastmodifieddate hslastmodifieddate lastedited lastmodified modified modifiedat modifiedtime lasteditedtime lastactivity",
+    url="url htmlurl permalink weburl link webviewlink viewurl pageurl threadurl alternatelink shorturl",
     priority="priority", next_step="nextstep nextaction", email="email emailaddress workemail primaryemail",
     first="firstname givenname", last="lastname familyname surname", company="company companyname organization organisation account accountname employer",
     role="role jobtitle position")
@@ -53,7 +56,7 @@ KINDS = (("Contact", "contact contacts people person lead leads user users membe
          ("Campaign", "campaign campaigns launch launches"),
          ("Goal", "goal goals okr okrs objective objectives"),
          ("Content", "article articles post posts blog cms items content casestudy asset assets"),
-         ("Task", "task tasks todo todos card cards"))
+         ("Task", "task tasks todo todos card cards application applications tracker"))
 KINDS = [(k, set(v.split())) for k, v in KINDS]
 SPECS = {"Deal": ("Sales", "deals opportunity"), "Issue": ("Product", "ticket bug"), "Project": ("Product", "epic initiative"),
          "Campaign": ("Marketing", "launch"), "Goal": ("Operations", "objective okr"), "Content": ("Marketing", "article page")}
@@ -69,6 +72,7 @@ CLOSED_TEXT = re.compile(r"(?i)strictly confidential|leadership only|board only|
 # "Ann Lee, Bo Chen only" is narrower than any level. A person has to decide about it.
 NAME = r"[A-Z][\w'’-]+ [A-Z][\w'’-]+"
 NAMED = re.compile(rf"(?:{NAME}(?:,? and |,? & |, ?)){{1,8}}{NAME},? only\b|(?:[Dd]istribution|[Cc]irculation|[Rr]estricted to|[Ee]yes only)\s*:?\s+{NAME}(?:,| and | &)")
+SMALL = re.compile(r"(?i)[-_ ]+(?:leadership|private|restricted|confidential|only[-_ ]me)$")  # notion-leadership is still Notion.
 PRIVATE = re.compile(r"(?i)^(?:private|confidential|restricted|internal ?only|secret|hidden)$")
 
 
@@ -207,9 +211,12 @@ def load(path):
         with path.open(encoding="utf-8-sig", newline="") as f:
             return [{k: v for k, v in row.items() if k and v} for row in csv.DictReader(f)]
     text = untag(path.read_text(encoding="utf-8-sig", errors="replace")).strip()
+    # A file touched today was probably just copied here, which says nothing about its age.
+    touched = path.stat().st_mtime
+    touched = datetime.fromtimestamp(touched, timezone.utc).date().isoformat() if time.time() - touched > 86400 else ""
     head = re.search(r"(?m)^#\s+(.+)$", text) or re.search(r"(?m)^title:\s*[\"']?(.+?)[\"']?\s*$", text[:2000])
     when = re.search(r"(?m)^(?:date|updated|last_?updated):\s*(\S+)", text[:2000], re.I)
-    return [dict(id=path.as_posix(), title=head[1] if head else path.stem.replace("-", " ").replace("_", " "), body=text, date=when[1] if when else "")] if text else []
+    return [dict(id=path.as_posix(), title=head[1] if head else path.stem.replace("-", " ").replace("_", " "), body=text, date=when[1] if when else touched)] if text else []
 
 
 def flat(row):
@@ -218,6 +225,10 @@ def flat(row):
     for k in ("properties", "fields", "attributes", "data"):
         if isinstance(row.get(k), dict):
             out = {**{a: b for a, b in out.items() if a != k}, **row[k]}
+    for k in [k for k in out if str(k).startswith(("date:", "userDefined:"))]:  # How Notion's connector names some fields.
+        value, (_, name, *part) = out.pop(k), k.split(":")
+        if part in ([], ["start"]):
+            out.setdefault(name, value)
     return out
 
 
@@ -253,7 +264,10 @@ def guess(where, rows):
         return "Meeting"
     if has("assignee", "duedate", "due") and has("status", "state"):
         return "Task"
-    return "Account" if has("domain") and has("name") else "Source"
+    if has("domain") and has("name"):
+        return "Account"
+    # A row that has a status and no text of its own is something to do, not something to read.
+    return "Task" if has("status", "stage") and not has("body", "content", "text", "description", "plaintext", "markdown", "html") else "Source"
 
 
 def convert(row, kind, system, level):
@@ -282,12 +296,18 @@ def convert(row, kind, system, level):
                 mine.add(k)
     used |= mine
     lines = [x.strip() for x in text.splitlines() if x.strip()]
+    if not title:  # A table of jobs or applications often has no title, only a role and a company.
+        both = [plain(pick(row, k, set())) for k in ("role", "company")]
+        title = ", ".join(both) if all(both) else ""
     channel = plain(row.get("channel") or row.get("channel_name"))
     when = day(pick(row, "date", used))
     if not title and channel:
         title = f"{channel.lstrip('#')}: {re.sub(CLOCK, '', lines[0]) if lines else when}"
     title = " ".join((title or re.sub(r"^#+\s*", "", lines[0] if lines else "") or ident).split())
     link = next((v for v in (plain(pick(raw, "url", used)), plain(pick(row, "url", used))) if re.fullmatch(r"https?://[^\s<>]{1,1990}", v)), "")
+    ident = ident or link
+    if briefs.mask(ident)[1]:  # Some tools use ids that look like keys. A short code for it works as well and gives nothing away.
+        ident = "id-" + sha256(ident.encode()).hexdigest()[:20]
     status = plain(pick(row, "status", used))
     if raw.get("merged_at") or raw.get("mergedAt") or (isinstance(raw.get("pull_request"), dict) and raw["pull_request"].get("merged_at")):
         status = "Merged"
@@ -299,6 +319,8 @@ def convert(row, kind, system, level):
     rest = [(k, v) for k, v in row.items() if k not in used and not NOISE.match(k) and v not in (None, "", [], {}, False)]
     extra = [f"{str(k).replace('_', ' ').strip().capitalize()}: {said[:400]}" for k, v in rest if (said := day(v) or plain(v)) and not re.fullmatch(r"[0-9a-f-]{24,}|\d{9,}", said)]
     hidden = any(PRIVATE.match(str(k)) and v in (True, "true", "yes") or slim(k) in ("visibility", "sharing", "privacy", "access") and PRIVATE.match(plain(v)) for k, v in row.items())
+    if kind == "Source" and changed and not {slim(k) for k in row} & {"messages", "transcript", "started", "start", "ts"}:
+        when = max(when, changed)  # A document is as old as its last edit. A call is as old as the call.
     record = dict(system=system, external_id=ident[:300], title=title[:115].strip(), access=level, url=link, date=when or changed)
     if len(title) > 115:
         text = title + "\n\n" + text
@@ -355,7 +377,7 @@ def read(paths, system="", kind="", level=""):
             elif rows:
                 rows[0]["id"] = path.relative_to(base).as_posix()
                 texts.setdefault(tool, []).append(rows[0])
-        out += [(f"{len(rows)} text files", tool, kind or "Source", rows) for tool, rows in texts.items()]
+        out += [(f"{tool} text files", tool, kind or "Source", rows) for tool, rows in texts.items()]
     if not out:
         raise ValueError("Nothing to read there. Save each tool's records as JSON, JSON Lines, CSV or Markdown.")
     return out
@@ -374,6 +396,7 @@ def add(folder, cfg, paths, system="", kind="", level=""):
             raise ValueError(f"{where}: say which tool this is with --system.")
         seen, skipped, top = Counter(), Counter(), levels[len(cfg["access"]["levels"]) - 1]
         closed_place = CLOSED_PLACE.search(f"{tool} {where}")
+        tool = tool if system else SMALL.sub("", tool) or tool
         for row in rows:
             record, fields, flags = convert(row, what, tool[:40], level)
             if what == "Contact" and not record["email"]:
@@ -471,6 +494,8 @@ def show(report, staged, failed, joined):
     if any(seen for *_, seen, _ in report):
         out += ["", "Ask the person whether the restricted ones are right. To open a file to more people, add it again by itself with --level Team."]
     out += ["", f"{joined} links between records came from the tools' own ids. Names, emails and ticket codes link the rest."]
+    if undated := sum(not r.get("date") for r in staged if r["kind"] == "source"):
+        out += ["", f"{undated} documents have no date, so nobody is warned when they get old. Add a date field if the tool has one."]
     if failed:
         out += ["", "Could not be read:", *(f"  {c} in {why}" for why, c in failed.most_common(8))]
     if named := [r for r in staged if NAMED.search(r.get("text", "")[:900])]:

@@ -32,7 +32,7 @@ SHAPES = [("private key", re.compile(r"-----BEGIN [A-Z ]*PRIVATE KEY-----(?:.*?-
           ("password in a link", re.compile(r"(?<=://)[^\s/@:]+:[^\s/@]+(?=@)")),
           ("access token", re.compile(r"(?i)(?<=[?&#])(?:access_?token|id_?token|token|api_?key|key|secret|sig|signature|password|code)=[^\s&#\"'<>]{6,}")),
           # Letters in both cases with digits in two places: generated, whatever it is called. Links and paths keep their IDs.
-          ("unlabelled key", re.compile(r"(?<![\w/=.%-])[A-Za-z0-9]{16,}(?![\w/])")),
+          ("unlabelled key", re.compile(r"(?<![\w/=.%-])(?!0x[0-9a-fA-F]{40}(?!\w))[A-Za-z0-9]{16,}(?![\w/])")),
           ("PIN", re.compile(r"(?<=\bPIN: )\d{4,8}\b|(?<=\bPIN )\d{4,8}\b"))]
 PASSWORD = r"pass(?:word|wd|phrase|code|wort)|pwd?|contrase[nñ]a|mot de passe|senha|wachtwoord"
 LABEL = (r"(?:" + PASSWORD + r"|pass|creds|api[ _-]?key|apikey|(?:access|auth|refresh|session|bearer|bot)[ _-]?token|token|authorization|(?:client[ _-]?)?secret|"
@@ -41,7 +41,8 @@ SEP = r"[\"'`]?\s*(?:[:=—–|]|->|=>)+\s*(?:bearer\s+|basic\s+)?[\"'`]?"
 VALUE = r"([^\s\"'`|<>,;]+)"
 PROSE = set("missing none null required invalid expired empty reset unknown changed wrong incorrect rejected needed yes no ok todo tbd n/a".split())
 # Code that names where a secret is kept holds no secret: process.env.API_KEY
-REFERENCE = re.compile(r"(?:process\.env\.|os\.environ(?:\.get)?[\[(]?|import\.meta\.env\.|secrets\.)[A-Za-z_]*[\])]?")
+REFERENCE = re.compile(r"(?:process\.env\.|os\.environ(?:\.get)?[\[(]?|import\.meta\.env\.|secrets\.)[A-Za-z_]*[\])]?"
+                       r"|\$?\{?(?:[A-Z]{2,}_)+(?:KEY|TOKEN|SECRET|PASSWORD|ID)\}?|<?(?:YOUR|your)[_-][A-Za-z_-]+>?|0x[0-9a-fA-F]{40}")
 # A label may follow an escaped line break when an agent stores raw JSON.
 WORD = re.compile(r"(?i)(?:(?<![a-z])|(?<=\\[nrt]))(?:" + LABEL + r"|bearer)(?![a-z])")
 # After a label: "password: x", then "api_key value: x", "the token for staging is x", a line of its own, "Bearer x".
