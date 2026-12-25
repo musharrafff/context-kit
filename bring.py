@@ -417,6 +417,14 @@ def add(folder, cfg, paths, system="", kind="", level=""):
     if kinds != load_kinds(folder):
         settings = json.loads((folder / "settings.json").read_text(encoding="utf-8"))
         stack.store(folder / "settings.json", dict(settings, kinds=kinds))
+    # Reading a file again replaces what is still waiting from it, even when its records now count as something else.
+    earlier = {(access.slug(f["system"]), f["where"]): f for f in stack.read(folder / "brought.json", {}).get("files", [])}
+    here = [(access.slug(tool), where) for where, tool, *_ in report]
+    waiting, held, kept = intake.pending(folder) if earlier else {}, {}, {}
+    old = {key for place in here for key in earlier.get(place, {}).get("keys", ()) if key in waiting}
+    for r in (waiting[key] for key in old):
+        if r["kind"] != "contact":
+            held.setdefault((access.slug(r["system"]), r["external_id"]), []).append(r["access"])
     failed, staged = Counter(), []
     for record, _, where, what in ready:
         text = record.get("text", "")
@@ -427,14 +435,21 @@ def add(folder, cfg, paths, system="", kind="", level=""):
                 one["text"] = piece
             if n > 1:
                 one.update(external_id=f"{record['external_id']} part {n}", title=f"{record['title'][:100]} (part {n})")
+            if before := held.get((access.slug(one["system"]), one.get("external_id"))):
+                one["access"] = access.strictest([one.get("access", ""), *before], levels)
             if "links" in one:
                 one["links"] = list(dict.fromkeys(one["links"]))[:200]
             try:
-                intake.stage(folder, one, levels)
+                kept.setdefault((access.slug(record["system"]), where), []).append(intake.stage(folder, one, levels))
                 staged.append(one)
             except ValueError as exc:
                 failed[f"{where}: {exc}"] += 1
-    stack.store(folder / "brought.json", dict(at=stack.stamp(), files=[dict(where=w, system=t, kind=k, records=n) for w, t, k, n, _, _ in report]))
+    for key in old - {key for keys in kept.values() for key in keys}:
+        (folder / "intake" / (key + ".json")).unlink()
+        stack.withhold(folder, waiting[key]["system"], key, "", ())
+    files = [f for place, f in earlier.items() if place not in here]
+    files += [dict(where=w, system=t, kind=k, records=n, keys=kept.get((access.slug(t), w), [])) for w, t, k, n, _, _ in report]
+    stack.store(folder / "brought.json", dict(at=stack.stamp(), files=files))
     return show(report, staged, failed, joined)
 
 

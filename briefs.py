@@ -53,7 +53,7 @@ LOOSE = [re.compile(r"(?i)[\"'`]?(?:[ \t]+[\w'-]+){0,5}?" + SEP + VALUE),
 BEFORE = re.compile(r"(?i)" + VALUE + r"[\"'`]?\s+(?:is|was|as|for)\s+(?:(?:the|our|my|your|a|new|old)\s+)*(?:[\w-]+\s+){0,2}$")
 # Links, folders on someone's computer and email addresses. A plain slash is not one: $286k/yr, 24/7, P1/P2.
 ADDRESS = re.compile(r"(?i)\b[a-z][a-z0-9+.-]{1,11}://\S+|\bwww\.\S+|(?<!\w)(?:~|/(?:users|home|root|var|tmp|private|volumes|etc|opt|mnt|srv))/\S+"
-                     r"|(?<!\w)[a-z]:(?:\\|/(?=\w))\S+|[^\s<>()\[\]{},;|\"'@]+@[\w-]+(?:\.[\w-]+)*")
+                     r"|(?<!\w)[a-z]:(?:\\|/(?=\w))\S+|[^\s<>()\[\]{},;|\"'@`]+(?<!/)@(?!v?\d+\.\d+\.\d+(?![\d.]))[\w-]+(?:\.[\w-]+)*")
 PHONE = re.compile(r"(?<!\w)(?<!\w-)\+?(?:\d[ ().-]*){9,}\d(?!\w)")
 DAY = re.compile(r"(?<!\d)(?:19|20)\d\d(?:-\d\d-\d\d)?(?!\d)")
 REVIEW_DAYS = 90  # A record. Used when the snapshot does not carry its own setting.
@@ -63,13 +63,15 @@ NEGATIVE = re.compile(r"\b(rejected|blocked|paused|lost|declined|deferred|unreso
 DECISION = re.compile(r"\b(decision|decided|chose|chosen)\b", re.I)
 
 
-def _coded(value):
+def _coded(value, label=""):
     """Looks generated: long enough and mixed, unlike a word, a date, an amount or a ticket code."""
     v = value.strip(".,;:!?()[]{}*_")
     if REFERENCE.fullmatch(v):
         return False
     if len(v) < 6 or "@" in v or "://" in v or re.fullmatch(r"[A-Za-z]{2,10}-\d{1,6}|[\d.,:/%$€£+-]+[A-Za-z]{0,2}|\d+-[a-z-]+", v):
         return False
+    if re.fullmatch(r"[a-z]{3,}(?:[A-Z][a-z]{2,})+", v) and label.casefold().endswith("token"):
+        return False  # A name in code, such as firstTokenTime.
     letters, digits = re.search(r"[A-Za-z]", v), re.search(r"\d", v)
     return bool(letters and digits or letters and re.search(r"[!#$%^&*+=~]", v) or re.search(r"[a-z][A-Z].*[a-z][A-Z]", v)
                 or len(v) >= 24 and re.fullmatch(r"[A-Za-z]+", v))
@@ -94,7 +96,7 @@ def mask(text):
         first = DIRECT.match(near)
         # After a colon a password or key goes even when it is a plain word. Everything else has to look generated.
         found = [(first, 0)] if first and re.search(PASSWORD + "|key", label[0], re.I) and first[1].casefold().rstrip(".,!?") not in PROSE else []
-        found += [(m, 0) for p in LOOSE if (m := p.match(near)) and _coded(m[1])] if not found else []
+        found += [(m, 0) for p in LOOSE if (m := p.match(near)) and _coded(m[1], label[0])] if not found else []
         start = max(0, label.start() - 200)
         if not found and (m := BEFORE.search(text[start:label.start()])) and _coded(m[1]):
             found = [(m, start - label.end())]

@@ -100,13 +100,27 @@ class ShapeTests(Fresh):
 
     def test_hidden_comments_and_code_are_not_secrets(self):
         self.put("github/issues.json", [{"number": 5, "title": "Setup", "url": "https://github.com/fernway/app/issues/5", "body": "Visible <!-- state eyJzdGF0dXMiOiJvayIsInN1bW1hcnkiOjF9 -->\n"
-                                         "new Client({ apiKey: process.env.API_KEY })\nBump the npm_and_yarn group\npassword: hunter2horse"}])
+                                         "new Client({ apiKey: process.env.API_KEY })\nBump the npm_and_yarn group with buffer@6.0.3 and `@fernway/ai`. firstToken = firstTokenTime - startTime\npassword: hunter2horse"}])
         self.build()
         body = self.record("Setup")["body"]
         self.assertIn("apiKey: process.env.API_KEY", body)
-        self.assertIn("npm_and_yarn", body)
+        for part in ("npm_and_yarn", "buffer@6.0.3", "`@fernway/ai`", "firstTokenTime - startTime"):
+            self.assertIn(part, briefs.clean(body))
         self.assertNotIn("eyJz", body)
         self.assertNotIn("hunter2horse", body)
+
+    def test_reading_again_before_a_yes_replaces_what_waits(self):
+        self.put("tool/rows.json", [{"id": "a1", "title": "First", "body": "One"}, {"id": "a2", "title": "Second", "body": "Two"}])
+        self.put("other/rows.json", [{"id": "b1", "title": "Elsewhere", "body": "Three"}])
+        self.cli("init", "Fernway")
+        self.cli("add", self.raw, "--level", "Leadership")
+        self.put("tool/rows.json", [{"id": "a1", "title": "First", "body": "One"}])
+        self.cli("add", self.raw / "tool", "--as", "Issue")  # A new type, one row fewer, another place given.
+        self.cli("add", self.raw, "--as", "Issue")
+        self.cli("add", "--approve")
+        self.assertEqual(sorted((n["title"], n["kind"], n["access"]) for n in self.graph("leadership")["nodes"] if n["title"] in ("First", "Second", "Elsewhere")),
+                         [("Elsewhere", "Issue", "Leadership"), ("First", "Issue", "Leadership")])
+        self.assertEqual({s["name"] for s in json.loads((self.folder / "stack.json").read_text())["systems"]}, {"tool", "other"})
 
     def test_reading_again_updates_and_never_duplicates(self):
         self.put("linear/issues.json", [{"identifier": "ENG-1", "title": "Slow search", "state": "Todo"}])
