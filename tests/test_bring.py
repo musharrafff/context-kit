@@ -4,6 +4,7 @@ import io
 import json
 import os
 from pathlib import Path
+import re
 import sys
 import tempfile
 import unittest
@@ -173,6 +174,34 @@ class ShapeTests(Fresh):
         self.cli("add", "--open-name", "Juniper")
         self.assertIn("Who works on Juniper", json.dumps(self.graph("team")))
         self.assertNotIn("We call it", json.dumps(self.graph("team")))
+
+    def test_a_plain_question_finds_the_right_tool_and_leaves_out_the_noise(self):
+        self.put("gmail/threads.json", [{"id": f"m{n}", "subject": f"Your application to Firm{n}", "date": "2026-12-20", "body": "Unfortunately we chose another candidate." if n < 11 else "Thanks, we will read it."} for n in range(14)])
+        self.put("buffer/posts.json", [{"id": "b1", "title": "Your smoke alarm still chirps while you sleep and shows a light", "status": "scheduled"}])
+        self.put("notion/pages.json", [{"id": f"p{n}", "title": f"Note {n}", "content": "Project: Kayak\n" + text} for n, text in enumerate(
+            ["Pick a harbour.", "Ask for quotes.", "Boat length.", "Paint.", "Ropes.", "Sails.", "Permits.", "Insurance.", "Crew.", "Menu.", "Radio."])])
+        self.put("drive/long.md", "Opening words.\n\n" + "\n\n".join(f"Paragraph {n} " + "word " * 300 for n in range(60)) + "\n\nThe last word.")
+        self.cli("init", "Fernway")
+        self.cli("add", self.raw)
+        self.cli("add", "--approve")
+        said = self.cli("ask", "Which companies turned me down by email while my list still shows them?")
+        self.assertNotIn("smoke alarm", said)
+        self.assertIn("gmail holds 14 records", said)
+        self.assertNotIn("Already on it", said)
+        self.assertNotIn("already_on_it", said)
+        self.assertRegex(self.cli("ask", "pick up the Kayak work again"), r"Kayak is in 11 records and \d+ are not shown here")
+        first, second = self.cli("find", "unfortunately", "--system", "gmail"), self.cli("find", "unfortunately", "--system", "gmail", "--page", "2")
+        self.assertIn("11 records, best first. These are 1 to 8. More: page 2.", first)
+        self.assertEqual(len(set(re.findall(r"Firm\d+", first)) | set(re.findall(r"Firm\d+", second))), 11)
+        self.assertNotIn("Kayak", self.cli("find", "--system", "gmail"))
+        parts = {n["title"]: n["id"] for n in self.graph()["nodes"] if n.get("system") == "drive"}
+        self.assertGreater(len(parts), 1)
+        start = next(i for t, i in parts.items() if "(part" not in t)
+        pages, text = 1, self.cli("open", start)
+        while "This text continues" in text:
+            pages += 1
+            text = self.cli("open", start, "--page", str(pages))
+        self.assertIn("The document continues in [" + next(i for t, i in parts.items() if t.endswith("(part 2)")), text)
 
     def test_reading_again_updates_and_never_duplicates(self):
         self.put("linear/issues.json", [{"identifier": "ENG-1", "title": "Slow search", "state": "Todo"}])

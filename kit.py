@@ -785,7 +785,7 @@ GUIDE={"start":"""Context Kit gives every agent at a company the same memory. It
 3. Show the person the summary. After they say yes, run: {me} add --approve""",
 "use":"""Use it now, from any folder:
    {me} ask "what you are about to do"      what the company already knows about a task
-   {me} find "words"                        search everything
+   {me} find "words"                        search everything. --page 2 shows more, --system NAME keeps to one tool
    {me} open KEY                            one record in full
 
 Finish these with the person:
@@ -955,7 +955,8 @@ def answer(args):
     if args.action=="ask":
         out=server.call("start_work",dict(task=words,person=args.person))
     elif args.action=="find":
-        out=server.call("search",dict(query=words))
+        only={k:v for k,v in dict(system=args.system,kind=args.kind).items() if v}
+        out=server.call("search",dict(query=words,page=args.page,limit=mcp_server.QUOTED,**only))
     else:
         out=server.call("record",dict(key=words,page=args.page))
     print(briefs.text(out))
@@ -1326,12 +1327,12 @@ def main():
                                                                      "update","auto","access","departments","share","verify","intake","agent","stack","collected"])
     parser.add_argument("company",nargs="?",metavar="name",help="company for init, person for access, department to ask for, Key for verify, file for intake, on or off for auto, system for collected")
     parser.add_argument("more",nargs="*",help="more files for add, more words for ask and find")
-    parser.add_argument("--system",default="",help="Tool the files came from (add). Folder names are used otherwise.")
+    parser.add_argument("--system",default="",help="Tool the files came from (add), or the only tool to search (find)")
     parser.add_argument("--open-name",metavar="NAME",help="Say that a project name is no secret (add)")
     parser.add_argument("--leave-out",nargs="+",metavar="TITLE",help="Take records out by title and keep them out (add)")
-    parser.add_argument("--as",dest="kind",default="",help="Record type for these files (add), when the guess is wrong")
+    parser.add_argument("--as",dest="kind",default="",help="Record type for these files (add), when the guess is wrong, or the only type to find (find)")
     parser.add_argument("--person",default="",help="Who the task is for (ask)")
-    parser.add_argument("--page",type=int,default=1,help="Page of a long record (open)")
+    parser.add_argument("--page",type=int,default=1,help="Page of a long record (open) or list (find)")
     parser.add_argument("--open",action="store_true")
     parser.add_argument("--workspace",action="store_true",help="Open the daily workspace on demo or live.")
     parser.add_argument("--apply",action="store_true",help="Write to the connected Notion page (sync only)")
