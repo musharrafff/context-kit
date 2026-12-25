@@ -304,6 +304,8 @@ def convert(row, kind, system, level):
     if not title and channel:
         title = f"{channel.lstrip('#')}: {re.sub(CLOCK, '', lines[0]) if lines else when}"
     title = " ".join((title or re.sub(r"^#+\s*", "", lines[0] if lines else "") or ident).split())
+    if re.fullmatch(r"[0-9a-f-]{24,}", title):
+        title = "Untitled"
     link = next((v for v in (plain(pick(raw, "url", used)), plain(pick(row, "url", used))) if re.fullmatch(r"https?://[^\s<>]{1,1990}", v)), "")
     ident = ident or link
     if briefs.mask(ident)[1]:  # Some tools use ids that look like keys. A short code for it works as well and gives nothing away.

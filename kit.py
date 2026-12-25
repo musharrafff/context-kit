@@ -910,6 +910,17 @@ def bring_in(args):
         print("Left out, and it stays out when the tool is read again:\n"+"\n".join("  "+g for g in gone)+
               "\nThe export in private/raw still has it. To undo this, take its line out of private/left_out.json and add the file again.")
         return
+    if args.open_name:
+        settings=load(PRIVATE/"settings.json")
+        spot=settings.setdefault("access",{})
+        spot["open_names"]=list(dict.fromkeys([*spot.get("open_names",[]),args.open_name.strip()]))
+        access.options(settings)
+        save(PRIVATE/"settings.json",json.dumps(settings,ensure_ascii=False,indent=2))
+        with contextlib.redirect_stdout(io.StringIO()):
+            run("run")
+            share(PRIVATE,settings,False)
+        print(f"{args.open_name.strip()} is no longer treated as a secret name. Records that are restricted themselves stay restricted.")
+        return
     if not args.approve:
         paths=[args.company,*args.more] if args.company else [PRIVATE/"raw"]
         print(bring.add(PRIVATE,cfg,paths,args.system,args.kind.strip().capitalize(),args.level or ""))
@@ -925,6 +936,9 @@ def bring_in(args):
         run("run")
         share(PRIVATE,cfg,False)
     print(f"Added {added} records. The map is private/map.html, with one copy per level in private/shared.\n")
+    for name,level,n in access.named(load(PRIVATE/"graph.json")["nodes"],cfg):
+        print(f'{n} records that mention "{name}" are only in the {level} copy, because a restricted record gives that name to a project. '
+              f'Ask the person. If it is no secret: python3 kit.py add --open-name "{name}"\n')
     guide()
 
 
@@ -1313,6 +1327,7 @@ def main():
     parser.add_argument("company",nargs="?",metavar="name",help="company for init, person for access, department to ask for, Key for verify, file for intake, on or off for auto, system for collected")
     parser.add_argument("more",nargs="*",help="more files for add, more words for ask and find")
     parser.add_argument("--system",default="",help="Tool the files came from (add). Folder names are used otherwise.")
+    parser.add_argument("--open-name",metavar="NAME",help="Say that a project name is no secret (add)")
     parser.add_argument("--leave-out",nargs="+",metavar="TITLE",help="Take records out by title and keep them out (add)")
     parser.add_argument("--as",dest="kind",default="",help="Record type for these files (add), when the guess is wrong")
     parser.add_argument("--person",default="",help="Who the task is for (ask)")

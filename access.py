@@ -22,6 +22,7 @@ ORDINARY = set("team plan planning board management launch website redesign migr
                "status timeline overview summary brief manager lead owner name names goals scope charter office proposal kickoff tracker charge".split())
 # How a document gives a project a name of its own: Project Juniper, codename "Juniper".
 CODENAME = re.compile(r"\b(?:[Pp]roject|PROJECT|[Oo]peration|[Cc]ode ?names?d?|[Ii]nitiative)\s*:?\s+[\"'“‘]?([A-Z][A-Za-z0-9]{3,})\b")
+PROJECT_FIELD = re.compile(r"(?m)^Project: (.{1,80})$")
 
 
 def original(n):
@@ -220,6 +221,19 @@ def _open(rows, cfg):
         elif n["id"].startswith(("item-", "notion-")) and n["kind"] not in NOTES:
             m = CODENAME.match(n["title"].strip())
             out.add((m[1] if m and m.end() == len(n["title"].strip()) else n["title"].strip()).casefold())
+            # A tool that files open work under "Project: Kayak" keeps no secret about Kayak.
+            out.update(w.casefold() for name in PROJECT_FIELD.findall(n["body"]) for w in re.findall(r"\w+", name))
+    return out
+
+
+def named(rows, cfg):
+    """[(name, level, records it keeps at that level)], so the person hears about it and can say it is no secret."""
+    out = []
+    for name, (level, _, spread) in codenames(rows, cfg).items():
+        used = re.compile(r"(?i)(?<!\w)" + re.escape(name) + r"(?!\w)")
+        n = sum(n["access"] == level and original(n) and bool(used.search(_text(n))) for n in rows)
+        if n > 1 and not spread:
+            out.append((name, level, n))
     return out
 
 

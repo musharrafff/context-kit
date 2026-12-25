@@ -156,6 +156,24 @@ class ShapeTests(Fresh):
             self.assertEqual(briefs.mask(text), (text, []), text)
         self.assertNotIn(key, briefs.mask("private key: " + key)[0])
 
+    def test_a_project_field_is_no_codename_and_a_real_one_is_announced(self):
+        self.put("notion/tasks.json", [{"id": "t1", "Name": "Pick a logo", "Status": "To do", "Project": "Kayak"}, {"id": "3b10e526fab480e0b2acfa30", "Status": "To do", "Project": "Green Boat"}])
+        self.put("notion-leadership/pages.json", [{"id": "p1", "title": "Partner terms", "content": "Project: Kayak\nProject: Green Boat\nShares are split."},
+                                                  {"id": "p2", "title": "Plan", "content": "We call it Project Juniper."}])
+        self.put("slack/threads.json", [{"channel": "#ops", "ts": "1767700800.1", "messages": [{"user": "a", "text": "Who works on Juniper?"}]}])
+        self.cli("init", "Fernway")
+        self.cli("add", self.raw)
+        said = self.cli("add", "--approve")
+        self.assertNotIn('"kayak"', said)
+        self.assertIn('2 records that mention "juniper" are only in the Leadership copy', said)
+        self.assertTrue(self.record("Pick a logo", "team"))
+        self.assertNotIn('"green"', said)
+        self.assertTrue(self.record("Untitled", "team"))
+        self.assertNotIn("Juniper", json.dumps(self.graph("team")))
+        self.cli("add", "--open-name", "Juniper")
+        self.assertIn("Who works on Juniper", json.dumps(self.graph("team")))
+        self.assertNotIn("We call it", json.dumps(self.graph("team")))
+
     def test_reading_again_updates_and_never_duplicates(self):
         self.put("linear/issues.json", [{"identifier": "ENG-1", "title": "Slow search", "state": "Todo"}])
         self.put("docs/plan.csv", "Topic,Notes\nHiring,Two engineers\n")
