@@ -20,7 +20,8 @@ import briefs
 HERE = Path(__file__).resolve().parent
 VERSIONS = ("2025-06-18", "2025-03-26", "2024-11-05")
 TEXT = {"type": "string"}
-PAGE = 6000
+PAGE = 14000  # One call is cheaper than two.
+QUOTED = 8  # Search results that come with their text. The rest are names to open.
 CODE = re.compile(r"[A-Za-z][A-Za-z0-9]*-\d+")
 COUNT = {"type": "integer", "minimum": 1, "maximum": 50}
 
@@ -146,7 +147,9 @@ class Server:
         ix = self.index(graph, rows)
         found, asked = briefs.seek(ix, words, keep)
         out = dict(total=len(found), records=[dict(self.line(rows[i], graph), says=ix.quote(i, asked, briefs.clean, 1 if k > 4 else 2))
-                                              for k, i in enumerate(found[:limit])])
+                                              for k, i in enumerate(found[:min(limit, QUOTED)])])
+        if limit > QUOTED and len(found) > QUOTED:
+            out["weaker_matches"] = [dict(id=i, title=briefs.clip(briefs.clean(rows[i]["title"]), 120), status=briefs.clean(rows[i]["status"])) for i in found[QUOTED:limit]]
         have = set().union(*(ix.docs[i] for i in found[:limit])) if found else set()
         if found and (missing := [w for w in dict.fromkeys(briefs.recall.WORD.findall(words.casefold())) if w not in briefs.recall.STOP and briefs.recall.stem(w) not in have]):
             out["not_found"] = "None of these mention: " + ", ".join(missing) + ". Try another word for it before you say it does not exist."

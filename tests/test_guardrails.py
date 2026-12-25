@@ -203,6 +203,11 @@ class FindingThings(unittest.TestCase):
         mine = lambda who: [w["title"] for w in self.server(*rows).call("start_work", dict(task="Job list", person=who))["your_open_work"]]
         self.assertEqual((mine("Dan"), mine("dan whitlock"), mine("Daniel Osei"), mine("Jordan Pike")), (["Job 0"], ["Job 0"], ["Job 2"], ["Job 1"]))
 
+    def test_long_searches_stay_small(self):
+        rows = [node(f"source-{i}", "Source", f"Kiln report {i}", "The kiln ran hot. " * 60) for i in range(30)]
+        got = self.server(*rows).call("search", dict(query="kiln", limit=30))
+        self.assertEqual((got["total"], len(got["records"]), len(got["weaker_matches"])), (30, 8, 22))
+
     def test_long_record_can_be_read_to_the_end(self):
         body = "\n".join(f"line {i} small talk" for i in range(900)) + "\nDECIDED: residency in writing"
         server = self.server(node("source-a", "Source", "Long call", body))
@@ -217,7 +222,7 @@ class FindingThings(unittest.TestCase):
                 server.call("record", dict(key="source-a", page=bad))
         short = server.call("record", dict(key="source-a")) and self.server(node("source-b", "Source", "Short", "Hi")).call("record", dict(key="source-b"))
         self.assertNotIn("more", short)
-        one = self.server(node("source-c", "Source", "One line", "word " * 4000)).call("record", dict(key="source-c", page=3))
+        one = self.server(node("source-c", "Source", "One line", "word " * 8000)).call("record", dict(key="source-c", page=3))
         self.assertTrue(one["text"])
 
     def test_ticket_code_finds_the_ticket_first(self):
