@@ -204,7 +204,7 @@ class View(mcp_server.Server):
                 return self.next.query(sql, facts)
             self.tables()
             db, stop = self.sql, time.monotonic() + 3
-            db.set_authorizer(None)
+            db.set_authorizer(self._all)
             if self.known.get("in tables") is not facts:
                 db.execute("delete from facts")
                 db.executemany("insert into facts values(?,?,?,?,?)", [(f["id"], f["claim"], f["agent"], day(f["at"]), int(bool(f["checked_by"]))) for f in facts])
@@ -228,7 +228,12 @@ class View(mcp_server.Server):
                 raise ValueError("That took too long. Narrow it down." if "interrupt" in str(error) else f"SQL error: {error}. Only SELECT over records, links and facts works.") from None
             finally:
                 db.set_progress_handler(None, 0)
-                db.set_authorizer(None)
+                db.set_authorizer(self._all)
+
+    @staticmethod
+    def _all(*_):
+        """For this program's own statements. Python 3.10 cannot take an authorizer away, only replace it."""
+        return sqlite3.SQLITE_OK
 
     @staticmethod
     def _may(action, first, second, *_):
@@ -247,7 +252,7 @@ class View(mcp_server.Server):
 
     def _fill(self, db, was):
         """Bring the tables from the records in was to the ones here."""
-        db.set_authorizer(None)
+        db.set_authorizer(self._all)
         db.set_progress_handler(None, 0)
         ended, listed = briefs._ended(self.data), lambda r: r is not None and r["kind"] != "Brief" and r["status"] != "Suggested"
         now = self.rows
