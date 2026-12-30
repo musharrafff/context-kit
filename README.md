@@ -19,7 +19,39 @@ Notion, Drive, email, Linear, CRM, calls, files
          for each access level, with the map
 ```
 
-## Start
+## Two ways to run it
+
+| | Good for | Start |
+|---|---|---|
+| **The live hub** | Several agents, or records that stay current by themselves | `python3 hub.py demo` |
+| **Your own agent sets it up** | One person, or a team that wants the context in Notion | [Set up with your agent](#set-up-with-your-agent) |
+
+Both need Python 3.10 or newer and nothing else, and keep everything in the `private` folder on the computer that runs them. When an agent asks something, the records it gets back go to that agent's AI provider.
+
+## The live hub
+
+One program that all your agents connect to. Try it with a fictional company:
+
+```bash
+python3 hub.py demo
+```
+
+Then start your own:
+
+1. Run `python3 hub.py up`. Your browser opens. Enter your company name and keep the suggested levels.
+2. Make a folder for exports with one folder in it for each tool, such as `exports/hubspot`. Under Settings, Add a source, paste its full path. Changes to the files are read by themselves.
+3. Under Records, search as Team and restrict what Team should not see. The first sorting is a guess.
+4. Under Settings, Connect an agent, pick a level and paste the line you get into your agent.
+
+What the program enforces, whatever an agent does:
+
+- **Each agent has its own key** and gets answers only from records at its level.
+- **A saved fact needs exact words from a record.**
+- **A task goes to one agent.** If that agent disappears, another gets it, and a late result is refused.
+
+It has been measured with 50,000 records and 100 scripted agents on one Mac. It has not been tried between two computers or behind HTTPS yet. [docs/hub.md](docs/hub.md) has the numbers, the limits and the rest.
+
+## Set up with your agent
 
 Give this to an agent that can run commands, such as Claude Code, Codex or Cursor:
 

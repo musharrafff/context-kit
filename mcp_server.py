@@ -139,9 +139,8 @@ class Server:
     def search(self, graph, rows, args):
         asked = dict(args, owner=briefs.owner(args.get("owner") or ""))
         def keep(r):
-            who = briefs.owner(r.get("owner"))
-            return not any(asked.get(a) and str(asked[a]).casefold() != (who if a == "owner" else str(r.get(k, ""))).casefold()
-                   for a, k in (("kind", "kind"), ("team", "team"), ("owner", "owner"), ("check", "review_state"), ("system", "system"), ("status", "status")))
+            return all(want == (briefs.owner(r.get("owner")) if k == "owner" else str(r.get(k, ""))).casefold() for k, want in wants)
+        wants = [(k, str(asked[a]).casefold()) for a, k in (("kind", "kind"), ("team", "team"), ("owner", "owner"), ("check", "review_state"), ("system", "system"), ("status", "status")) if asked.get(a)]
         words, limit = str(args.get("query", "")), args.get("limit", 10)
         page = args.get("page", 1)
         if type(page) is not int or page < 1:
@@ -158,14 +157,14 @@ class Server:
             here, part = stretch(kept)
             return dict(total=len(kept), **part, records=[self.line(r, graph) for r in here])
         ix = self.index(graph, rows)
-        found, asked = briefs.seek(ix, words, keep)
+        found, asked = briefs.seek(ix, words, keep if wants else None)
         total, every, (found, part) = len(found), found, stretch(found)
         out = dict(total=total, **part, records=[dict(self.line(rows[i], graph), says=ix.quote(i, asked, briefs.clean, 1 if k > 4 else 2))
                                               for k, i in enumerate(found[:min(limit, QUOTED)])])
         if limit > QUOTED and len(found) > QUOTED:
             out["weaker_matches"] = [dict(id=i, title=briefs.clip(briefs.clean(rows[i]["title"]), 120), status=briefs.clean(rows[i]["status"])) for i in found[QUOTED:limit]]
-        have = set().union(*(ix.docs[i] for i in every)) if found else set()
-        if found and (missing := [w for w in dict.fromkeys(briefs.recall.WORD.findall(words.casefold())) if w not in briefs.recall.STOP and briefs.recall.stem(w) not in have]):
+        every = set(every)
+        if found and (missing := [w for w in dict.fromkeys(briefs.recall.WORD.findall(words.casefold())) if w not in briefs.recall.STOP and every.isdisjoint(ix.where.get(briefs.recall.stem(w), ()))]):
             out["not_found"] = "None of these mention: " + ", ".join(missing) + ". Try another word for it before you say it does not exist."
         elif not found:
             out["empty"] = "Nothing for this wording. Try a name, a ticket code or another word for it before you say it does not exist."
@@ -208,7 +207,10 @@ class Server:
     def record(self, graph, rows, args):
         row = self.get(rows, args.get("key"))
         links, parts = [], self.parts(rows, row)
-        for other in rows.values():
+        ix = self.index(graph, rows)
+        # What is linked is known. Only briefs and suggestions, which nobody searches, have to be tried.
+        near = [r for i, r in rows.items() if i in ix.links[row["id"]] or i not in ix.base] if row["id"] in ix.base else rows.values()
+        for other in near:
             if other is row or not (other["id"] in row["links"] or row["id"] in other["links"]):
                 continue
             why = row.get("why", {}).get(other["id"]) or other.get("why", {}).get(row["id"]) or ""
@@ -240,7 +242,8 @@ class Server:
     def parts(self, rows, row):
         """The other pieces of a document that was too long for one record, in order."""
         same = lambda r: (r["kind"], r.get("system"), PART.sub("", r["title"])[:100])
-        near = [r for r in rows.values() if r is not row and same(r) == same(row)]
+        name = PART.sub("", row["title"])[:100]
+        near = [r for r in rows.values() if r is not row and r["title"].startswith(name) and same(r) == same(row)]
         # Two documents may share a title. Only numbered pieces with no repeats belong together.
         numbers = [self.part(r) for r in [row, *near]]
         return sorted(near, key=self.part) if len(set(numbers)) == len(numbers) else []

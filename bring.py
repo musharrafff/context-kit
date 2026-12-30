@@ -385,7 +385,7 @@ def read(paths, system="", kind="", level=""):
     return out
 
 
-def add(folder, cfg, paths, system="", kind="", level=""):
+def add(folder, cfg, paths, system="", kind="", level="", hold=None):
     """Stage everything found. Returns what to show the person. Nothing is in the map until they agree."""
     found, levels = read(paths, system, kind, level), access.names(cfg)
     if level and not (level := access.find(level, levels)):
@@ -449,7 +449,7 @@ def add(folder, cfg, paths, system="", kind="", level=""):
     # Reading a file again replaces what is still waiting from it, even when its records now count as something else.
     earlier = {(access.slug(f["system"]), f["where"]): f for f in stack.read(folder / "brought.json", {}).get("files", [])}
     here = [(access.slug(tool), where) for where, tool, *_ in report]
-    waiting, held, kept = intake.pending(folder) if earlier else {}, {}, {}
+    waiting, held, kept = intake.pending(folder) if earlier and hold is None else {}, {}, {}
     old = {key for place in here for key in earlier.get(place, {}).get("keys", ()) if key in waiting}
     for r in (waiting[key] for key in old):
         if r["kind"] != "contact":
@@ -472,7 +472,7 @@ def add(folder, cfg, paths, system="", kind="", level=""):
             if intake.ident(one) in left:
                 continue
             try:
-                kept.setdefault((access.slug(record["system"]), where), []).append(intake.stage(folder, one, levels))
+                kept.setdefault((access.slug(record["system"]), where), []).append(intake.stage(folder, one, levels, hold))
                 staged.append(one)
             except ValueError as exc:
                 failed[f"{where}: {exc}"] += 1

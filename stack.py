@@ -30,6 +30,23 @@ def read(path, default=None):
     return json.loads(path.read_text(encoding="utf-8")) if path.exists() else default
 
 
+_seen = {}
+
+
+def peek(path, default=None):
+    """The same as read, for looking only. A file that did not change is not read again."""
+    try:
+        stat = path.stat()
+    except OSError:
+        return default
+    stamp = (stat.st_mtime_ns, stat.st_size, stat.st_ino)
+    if _seen.get(str(path), (None,))[0] != stamp:
+        if len(_seen) > 50:
+            _seen.clear()
+        _seen[str(path)] = stamp, read(path, default)
+    return _seen[str(path)][1]
+
+
 def store(path, data):
     path.parent.mkdir(parents=True, exist_ok=True)
     tmp = path.with_suffix(".tmp")
@@ -182,8 +199,10 @@ def strip(record):
 
 def withhold(folder, system, ident, title, kinds):
     """Remember that a secret was left out, for the admin. Forget it once the original is clean."""
-    log = read(folder / SECRETS, {})
-    before = dict(log)
+    before = peek(folder / SECRETS, {})
+    if ident not in before and not kinds:
+        return
+    log = dict(before)
     log.pop(ident, None)
     if kinds:
         log[ident] = dict(system=system, title=title, found=list(kinds))
@@ -204,7 +223,7 @@ def withheld(folder):
 def level(folder, record, levels):
     """Level for a record, given what it says itself and what the admin approved for that tool.
     One tool can hold open and restricted folders. An agent that does not say which gets the strictest."""
-    system = next((s for s in (read(folder / "stack.json") or {}).get("systems", []) if access.slug(s["name"]) == access.slug(record["system"])), None)
+    system = next((s for s in (peek(folder / "stack.json") or {}).get("systems", []) if access.slug(s["name"]) == access.slug(record["system"])), None)
     kind = record.get("type") or record["kind"].title()
     found = [c for c in system["collections"] if c.get("kind") == kind] or system["collections"] if system else []
     named = [c["access"] for c in found if c.get("access")]
@@ -404,9 +423,18 @@ def refresh(folder, cfg):
 
 # Graph records
 
-def rows(folder):
-    """Approved items from agents plus rows read from existing Notion databases."""
-    out = [read(p) for p in sorted((folder / "items").glob("*/*.json"))]
+def rows(folder, seen=None):
+    """Approved items from agents plus rows read from existing Notion databases. seen remembers unchanged files between runs."""
+    seen, out, here = {} if seen is None else seen, [], set()
+    for name, stat in engine.files(folder / "items"):
+        if name.count("/") == 1 and name.endswith(".json"):
+            here.add(name)
+            stamp = (stat.st_mtime_ns, stat.st_size, stat.st_ino)
+            if seen.get(name, (None,))[0] != stamp:
+                seen[name] = stamp, read(folder / "items" / name)
+            out.append(seen[name][1])
+    for gone in seen.keys() - here:
+        del seen[gone]
     for p in sorted((folder / "existing").glob("*.json")):
         out += read(p)["rows"]
     examples = folder / "items.jsonl"  # Fictional demo only.
@@ -424,9 +452,9 @@ def ident(row):
     return prefix + sha256(ref(row["system"], row["external_id"]).encode()).hexdigest()[:14]
 
 
-def merge(nodes, folder, cfg, paths=None, demo=False):
+def merge(nodes, folder, cfg, paths=None, demo=False, seen=None):
     """Add records from the company's tools to the imported ones. Returns how many links lead nowhere yet."""
-    known, table, found = types(cfg), kinds(cfg), rows(folder)
+    known, table, found = types(cfg), kinds(cfg), rows(folder, seen)
     levels = access.names(cfg)
     index = dict(read(folder / "refs.json", {}))
     index.update({ref(r["system"], r["external_id"]): ident(r) for r in found})
@@ -495,14 +523,19 @@ def mentions(items):
     codes = {n["ref"].upper(): n for n in items if n.get("ref") and CODE.fullmatch(n["ref"].upper())}
     urls = {n["url"].rstrip("/"): n for n in items if n.get("url")}
 
-    def look(text):
-        for code in CODE.findall(text):
+    def look(found, links):
+        for code in found:
             if code in codes:
                 yield codes[code], f"Mentions {code}"
-        for url in LINK.findall(text):
-            if url.rstrip("/.,;") in urls:
-                yield urls[url.rstrip("/.,;")], "Links to it"
+        for url in links:
+            if url in urls:
+                yield urls[url], "Links to it"
     return look
+
+
+def references(text):
+    """The codes and links in a text, for look() above."""
+    return CODE.findall(text), [url.rstrip("/.,;") for url in LINK.findall(text)]
 
 
 def report(folder, cfg):
