@@ -63,7 +63,7 @@ def place(system):
     return " ".join([str(system or ""), *(word for word, tools in PLACES.items() if names & set(tools.split()))])
 
 
-def passages(body):
+def passages(body, SIZE=SIZE):
     """Short stretches of a text that read on their own. A long line is cut at sentences."""
     out = [""]
     for line in body.splitlines():
@@ -74,6 +74,37 @@ def passages(body):
                     out.append("")
                 out[-1] += ("\n" if out[-1] and piece else "") + piece
     return [p for p in out if p.strip()] or [""]
+
+
+WEIGHT = re.compile(r"(?i)\b(?:must|need|needs|require[sd]?|until|unless|before|condition|deadline|sign|signed|signing|agreed?|decided|decision|approved?|rejected|blocked|blocker|risk|waiting|promised?|commit(?:ted)?|"
+                    r"cancel|competitor|discount|penalty|guarantee|proof|freeze|delayed|escalat\w+|\d+ (?:days?|weeks?|minutes?|hours?)|\d+(?:\.\d+)?%)(?!\w)|[$€£]\d")
+FIELD = re.compile(r"[A-Z][^:.!?\n]{1,30}: +([^\n]*[^.!?\s])")
+
+
+def once(text, title=""):
+    """A text without what it says twice: repeated lines, the list of people, and closing fields that only repeat names from above."""
+    return _once(text, title)[0]
+
+
+def _once(text, title=""):
+    """The same, and where its closing fields start, such as a call's length and tags."""
+    lines, out, seen = re.sub(r"\n\s*People\n(?:[^\n]{1,80}(?:\n|\Z))+", "\n", text + "\n").splitlines(), [], set()
+    end = max((k for k, line in enumerate(lines) if line.rstrip().endswith((".", "!", "?", "…"))), default=len(lines))
+    said = set(WORD.findall((title + " " + " ".join(lines[:end + 1])).casefold()))
+    close = None
+    for k, line in enumerate(lines):
+        if k == end + 1:
+            close = len("\n".join(out))
+        plain = " ".join(line.split())
+        if plain == "[redacted]" or len(plain) > 30 and plain in seen:
+            continue
+        if k > end and (field := FIELD.fullmatch(plain)) and not any(c.isdigit() for c in field[1]) and said.issuperset(WORD.findall(field[1].casefold())):
+            continue
+        seen.add(plain)
+        out.append(line)
+    if any(line.strip() and not FIELD.fullmatch(" ".join(line.split())) and line.strip() != "[redacted]" for line in lines[end + 1:]):
+        close = None  # A list without full stops is text, not closing fields.
+    return "\n".join(out).rstrip(), close
 
 
 class Postings:
@@ -201,13 +232,17 @@ class Index:
         have = set(words)
         return sum(w * self.idf(t) for t, w in query.items() if t in have) / (1 + 0.15 * math.log1p(len(words)))
 
-    def quote(self, i, query, clean, n=1):
+    def quote(self, i, query, clean, n=1, size=SIZE, weigh=False):
         """The passages of one record that speak to the query, in reading order."""
-        text = "\n".join(clean(x) for x in self.shown(self.rows[i]).splitlines())
-        if len(text) <= SIZE * (n + 1):
+        text, close = _once("\n".join(clean(x) for x in self.shown(self.rows[i]).splitlines()), clean(self.rows[i]["title"]))
+        if len(text) <= size * n + size // 4:
             return " ".join(text.split())
-        parts = passages(text)
-        best = sorted(range(len(parts)), key=lambda k: (-self.value(terms(parts[k]), query), k))[:n]
+        parts = passages(text[:close or None], size)
+        worth = [self.value(terms(p), query) for p in parts]
+        if weigh:  # A task needs what was asked for, promised or decided. Greetings share words with it too.
+            most = max(worth) or 1
+            worth = [w + 0.5 * most * min(1, len({m.casefold() for m in WEIGHT.findall(p)}) / 4) for w, p in zip(worth, parts)]
+        best = sorted(range(len(parts)), key=lambda k: (-worth[k], k))[:n]
         out, last = "", -1
         for k in sorted(best):
             out += ("" if not out and k == 0 else " … " if k != last + 1 else " ") + " ".join(parts[k].split())

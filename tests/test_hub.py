@@ -19,6 +19,7 @@ import access
 import briefs
 import hub
 import kit
+import recall
 from store import Store, quoted
 
 ALL = ["Everyone", "Team", "Leadership"]
@@ -266,6 +267,24 @@ class HubTests(unittest.TestCase):
         lines = "\n".join(json.dumps(m) for m in (dict(jsonrpc="2.0", id=1, method="initialize", params={}), dict(jsonrpc="2.0", method="notifications/initialized"), dict(jsonrpc="2.0", id=2, method="tools/list")))
         done = subprocess.run([sys.executable, str(hub.ROOT / "hub.py"), "bridge", "--url", self.url], input=lines + "\n", capture_output=True, text=True, timeout=30, env=dict(os.environ, CONTEXT_TOKEN=self.tokens["Team"]))
         self.assertEqual([1, 2], [json.loads(x)["id"] for x in done.stdout.splitlines()], done.stderr)
+
+    def test_replies_are_short_and_still_hold_what_decides_the_task(self):
+        brief = self.team.tool("start_work", task="Prepare the Vantry Foods renewal. Are we on track, and what could stop it?")[0]
+        self.assertLess(len(brief), 11_000)
+        self.assertIn("for thirty days before I sign anything", brief)
+        self.assertIn("TSL-412", brief)
+        self.assertIn("OLD DATA", brief)
+        self.assertNotIn("https://", brief)
+        found = self.team.tool("search", query="Vantry late alerts")[0]
+        self.assertLess(len(found), 5_000)
+        self.assertIn("4th time we've reported this", found)
+
+    def test_a_text_loses_only_what_it_repeats(self):
+        call = "Ana: It has to work.\nBen: Yes.\nAna: Yes.\n\nDuration minutes: 12\nParticipants: Ana, Ben\nBudget: 900\n\nPeople\nAna\nBen\n\n[redacted]"
+        self.assertEqual("Ana: It has to work.\nBen: Yes.\nAna: Yes.\n\nDuration minutes: 12\nBudget: 900", recall.once(call).replace("\n\n\n", "\n\n"))
+        self.assertEqual("- first point\n- second point", recall.once("- first point\n- second point"))
+        twice = "The renewal is at risk until the fix ships in January."
+        self.assertEqual(twice, recall.once(twice + "\n" + twice))
 
     def test_a_hundred_workers_do_every_task_once(self):
         env = dict(os.environ, CONTEXT_TOKEN=self.hub.store.add_agent("Lead", "Leadership", True))
