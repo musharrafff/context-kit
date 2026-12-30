@@ -159,7 +159,7 @@ class Server:
         ix = self.index(graph, rows)
         found, asked = briefs.seek(ix, words, keep if wants else None)
         total, every, (found, part) = len(found), found, stretch(found)
-        out = dict(total=total, **part, records=[dict(self.line(rows[i], graph), says=ix.quote(i, asked, briefs.clean, 1 if k > 4 else 2))
+        out = dict(total=total, **part, records=[dict(self.line(rows[i], graph), says=ix.quote(i, asked, briefs.clean, 2 if k < 2 else 1))
                                               for k, i in enumerate(found[:min(limit, QUOTED)])])
         if limit > QUOTED and len(found) > QUOTED:
             out["weaker_matches"] = [dict(id=i, title=briefs.clip(briefs.clean(rows[i]["title"]), 120), status=briefs.clean(rows[i]["status"])) for i in found[QUOTED:limit]]

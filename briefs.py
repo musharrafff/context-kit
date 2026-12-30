@@ -425,9 +425,8 @@ def _further(ix, rows, task, shown, ended, busy):
 
 NEAR = 0.45
 
-NEXT = ("Call brief or record (or kit.py open) with an id before relying on a detail. This packet is a first look, not everything. Open what search_next found, and search "
-        "again in the words the writer would have used (a rejection says unfortunately), before you say no, none, unknown or nothing is blocking. Cite ids and give the date of what you rely on. "
-        "Copy any OLD DATA warning into your answer exactly as written, in bold.")
+NEXT = ("This is a first look, not everything. Read a record by its id before relying on a detail. Before you say no, none or unknown, open what Search next found and search in the words "
+        "the writer would have used (a rejection says unfortunately). Cite ids with dates. Copy any OLD DATA warning into your answer exactly as written, in bold.")
 
 
 HEADER = re.compile(r"\A(?:# [^\n]*\n+|Access: [^\n]*\n+|Imported from [^\n]*\n+)+")
@@ -740,9 +739,9 @@ def start(graph, task, person="", ix=None):
             people.setdefault(name, []).append(clip(clean(rows[i]["title"]), 80))
     out = dict(task=clip(clean(task), 300), updated=graph.get("updated"), audience=graph.get("audience") or "Full workspace",
                accounts=[line(i) for i in accounts],
-               work=[dict(line(i), text=ix.quote(i, asks, clean) if i in ix.rows else clip(excerpt(rows[i]), 240)) for i in work],
+               work=[dict(line(i), text=ix.quote(i, asks, clean, size=recall.SIZE if k < 4 else 220) if i in ix.rows else clip(excerpt(rows[i]), 240)) for k, i in enumerate(work)],
                may_matter=matter,
-               evidence=[dict(line(i), excerpt=ix.quote(i, wide if i in general else asks, clean, 3 if k < 3 else 2 if k < 6 else 1),
+               evidence=[dict(line(i), excerpt=ix.quote(i, wide if i in general or i in near and wide else asks, clean, 2 if k < 3 else 1, recall.SIZE if k < 5 else 220, True),
                               check=rows[i].get("review_state", "Unknown")) for k, i in enumerate(evidence)],
                themes=[summary(rows[i]) for i in topics],
                already_on_it=[dict(person=p, records=t[:4]) for p, t in list(people.items())[:8]],
@@ -773,7 +772,7 @@ def start(graph, task, person="", ix=None):
         notes.append("Some evidence has not been checked by a person. Say which when you rely on it.")
     if direct and not evidence:
         notes.append("No call, note or document supports this yet. Treat it as plans, not evidence.")
-    return dict(out, notes=notes, warnings=stale(graph), next=NEXT + (" Check already_on_it before starting something new." if out["already_on_it"] else ""), notice=NOTICE)
+    return dict(out, notes=notes, warnings=stale(graph), next=NEXT + (" Check who is already on it before starting something new." if out["already_on_it"] else ""), notice=NOTICE)
 
 
 def retrieve(graph, args):
@@ -806,9 +805,14 @@ def text(data):
     out = list(data.get("warnings", ()))
 
     def head(r):
-        bits = [r.get("ref"), r["kind"], r.get("status"), r.get("owner") and "owner " + r["owner"], r.get("due") and "due " + r["due"], r.get("stage"),
+        # Most records are sources nobody has checked. Only what differs is worth a word.
+        plain = r["kind"] == "Source" and r.get("status") == "Review" and "text" not in r
+        title = r["title"]
+        if len(title) > 70 and " ".join(str(r.get("excerpt") or r.get("says") or "").split()).startswith(title[:60]):
+            title = clip(title, 60)  # The text below starts with the same words.
+        bits = [r.get("ref"), None if plain else r["kind"], None if plain else r.get("status"), r.get("owner") and "owner " + r["owner"], r.get("due") and "due " + r["due"], r.get("stage"),
                 r.get("date"), r.get("system"), r.get("check") if r.get("check") not in (None, "Unknown", "Unchecked") else None, r.get("warning"), f"[{r['id']}]"]
-        return f"- {r['title']} | " + " | ".join(str(b) for b in bits if b)
+        return f"- {title} | " + " | ".join(str(b) for b in bits if b)
 
     def block(name, rows, body):
         if rows:
@@ -821,22 +825,24 @@ def text(data):
         block("Work on this", data["work"], lambda r: [r.get("because"), r["text"]])
         block("Probably related. Nobody linked these, so judge for yourself", data["may_matter"],
               lambda r: [r["says"], f"Because {r['because']['title']} [{r['because']['id']}] says: {r['because']['says']}"])
-        block("What people said and wrote", data["evidence"], lambda r: [r["excerpt"], r.get("link")])
+        block("What people said and wrote", data["evidence"], lambda r: [r["excerpt"]])
         if data["already_on_it"]:
             out += ["", "## Already on it", *(f"- {p['person']}: {'; '.join(p['records'])}" for p in data["already_on_it"])]
         block("Your person's open work", data.get("your_open_work", []),
               lambda r: [f"Raised by {c['title']} [{c['note']}]: {c['says']}" for c in r.get("customers_who_raised_it", [])])
         if data["search_next"]:
-            out += ["", "## Search next", *(f"- {s['query']} (finds {'; '.join(f['title'] for f in s['finds'])})" for s in data["search_next"])]
+            out += ["", "## Search next", *(f"- {s['query']} (finds {'; '.join(clip(f['title'], 60) for f in s['finds'][:2])})" for s in data["search_next"])]
         out += ["", *data["notes"], "", data["next"]]
     elif "records" in data:
         out.append(f"{data['total']} records, best first." + (f" {data['shown']}" if data.get("shown") else ""))
         out += [data[k] for k in ("not_found", "empty") if k in data]
-        block("Found", data["records"], lambda r: [r.get("says"), r.get("link")])
+        block("Found", data["records"], lambda r: [r.get("says")])
     else:
         out += [head(data), data.get("link", ""), "", data["text"], data.get("more", "")]
         if data.get("connections"):
-            out += ["", "## Connections", *(f"- {c['kind']}: {c['title']} [{c['key']}]" + (f". {c['why']}" if c["why"] else "") for c in data["connections"])]
+            out += ["", "## Connections", *(f"- {c['kind']}: {c['title']} [{c['key']}]" + (f". {c['why']}" if c["why"] else "") for c in data["connections"][:20])]
+            if len(data["connections"]) > 20:
+                out.append(f"- and {len(data['connections']) - 20} more. Search for this record's name to find them.")
     return "\n".join([*out, "", data.get("notice", NOTICE)]).strip()
 
 
