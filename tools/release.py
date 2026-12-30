@@ -42,7 +42,7 @@ PUBLIC = (
     "examples/contacts.csv", "examples/discovery.md",
     "obsidian/main.js", "obsidian/manifest.json",
     "ui/map.html", "ui/workspace.html", "ui/hub.html", "tools/release.py",
-    "hub.py", "store.py", "corpus.py", "docs/hub.md", "Hub.command", "Hub.bat",
+    "hub.py", "store.py", "corpus.py", "docs/hub.md", "docs/notion.md", "Hub.command", "Hub.bat",
     "examples/tessolane/drive-leadership/documents.jsonl", "examples/tessolane/gong/calls.jsonl", "examples/tessolane/hubspot/companies.jsonl",
     "examples/tessolane/hubspot/contacts.jsonl", "examples/tessolane/hubspot/deals.jsonl", "examples/tessolane/hubspot/notes.jsonl",
     "examples/tessolane/linear/issues.jsonl", "examples/tessolane/linear/projects.jsonl", "examples/tessolane/notion/campaigns.jsonl",
