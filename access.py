@@ -7,8 +7,11 @@ copies. The actual gate is the sharing setting on each folder and Notion page.
 """
 from collections import Counter
 from datetime import datetime, timezone
+from functools import lru_cache
 import json
 import re
+
+from corpus import Corpus, fold as _fold
 
 DEFAULTS = {"levels": ["Everyone", "Team", "Leadership"], "default": "Team", "rules": [], "departments": {}, "open_names": []}
 ADMIN = "Admin only"  # Restricted by two groups at once, or by a department that is gone. In no copy.
@@ -30,6 +33,7 @@ def original(n):
     return n["kind"] in EVIDENCE or n["id"].startswith(("item-", "notion-"))
 
 
+@lru_cache(maxsize=50_000)
 def slug(level):
     return re.sub(r"[^a-z0-9]+", "-", level.casefold()).strip("-")
 
@@ -153,12 +157,16 @@ def declared(rel, text, levels):
     return strictest(said, levels), text, unknown
 
 
-def resolve(rows, given, cfg):
+def resolve(rows, given, cfg, corpus=None):
     """Set the effective level on every row. Signals only ever restrict, never loosen."""
     opts = options(cfg)
     levels, known = opts["levels"], names(cfg)
-    tight = lambda *given: strictest(given, known)
-    by_id = {n["id"]: n for n in rows}
+    memo, corpus = {}, Corpus() if corpus is None else corpus
+    def tight(*given):
+        if given not in memo:
+            memo[given] = strictest(given, known)
+        return memo[given]
+    by_id, number = {n["id"]: n for n in rows}, None
     for n in rows:
         said = [given.get(n["id"], ""), n.get("access", "")]
         for rule in opts["rules"]:
@@ -167,7 +175,7 @@ def resolve(rows, given, cfg):
                     not rule.get("match") or any(re.search(r"(?<!\w)" + re.escape(w.casefold()) + r"(?!\w)", text)
                                                  for w in rule["match"])):
                 said.append(rule["level"])
-        explicit = strictest(said, known)
+        explicit = tight(*said)
         n["access"] = explicit or (opts["default"] if n["kind"] in EVIDENCE or n["id"].startswith("item-") else levels[0])
     # A person at a restricted company, or a note naming either, would give the company away.
     for kind, parents in (("Contact", ("Account",)), ("Source", ("Account", "Contact")), ("Meeting", ("Account", "Contact")), ("item", ("Account", "Contact"))):
@@ -180,7 +188,13 @@ def resolve(rows, given, cfg):
     # The same goes for restricted work, such as a project nobody should know about yet.
     hidden = [n for n in rows if n["id"].startswith(("item-", "notion-")) and n["kind"] not in EVIDENCE
               and tight(n["access"], opts["default"]) != opts["default"]]
-    told = {o["id"]: (o["access"], _names(o)) for o in hidden}
+    told = {o["id"]: o["access"] for o in hidden}
+    number, named = _numbers(rows, corpus) if hidden else {}, {}
+    for o in hidden:
+        words, name = _names(o["title"], str(o.get("ref") or ""))
+        if words:  # Nearly every text lacks the name, so only those with its words are tried.
+            for k in corpus.look(("name", words), words, name.search):
+                named.setdefault(k, set()).add(o["access"])
     linked = {}
     for o in hidden:
         for i in o["links"]:
@@ -188,40 +202,50 @@ def resolve(rows, given, cfg):
     for n in rows if hidden else ():
         if not (n["kind"] in NOTES or n["id"].startswith(("item-", "notion-"))):
             continue
-        text = _text(n)
-        low = _fold(text)  # Nearly every name is absent, and a plain check says so far faster than a pattern.
-        found = [told[i][0] for i in n["links"] if i in told] + [level for level, (words, name) in told.values()
-                                                                 if words and any(w in low for w in words) and name.search(text)]
+        found = [told[i] for i in n["links"] if i in told] + sorted(named.get(number[n["id"]], ()))
         if n["kind"] not in NOTES:
             found.append(linked.get(n["id"], ""))
         n["access"] = tight(n["access"], *found)
-    for name, (level, wide, spread) in codenames(rows, cfg).items():
+    for name, (level, wide, spread) in codenames(rows, cfg, corpus).items():
         for n in wide if not spread else ():
             n["access"] = tight(n["access"], level)
+    return derive(rows, cfg)
+
+
+def derive(rows, cfg):
+    """The level of what is made from records: as strict as they are together."""
+    opts, known, memo, by_id = options(cfg), names(cfg), {}, {n["id"]: n for n in rows}
+    def tight(*given):
+        if given not in memo:
+            memo[given] = strictest(given, known)
+        return memo[given]
     # Topics first, then briefs and tasks that build on them.
     for kinds in (("Topic",), ("Brief", "Task")):
         for n in rows:
             if n["kind"] in kinds and not n["id"].startswith("item-"):
-                seen = [by_id[i]["access"] for i in n["links"] if i in by_id]
-                n["access"] = tight(n["access"], *(seen or [opts["default"]]))
+                seen = sorted({by_id[i]["access"] for i in n["links"] if i in by_id})
+                n["access"] = tight(n.get("access") or opts["levels"][0], *(seen or [opts["default"]]))
     return rows
-
-
-def _fold(text):
-    """Folds at least every pair of letters that a pattern ignoring case treats as one."""
-    return text.replace("İ", "i").replace("ı", "i").casefold()
 
 
 def _text(n):
     return n["title"] + "\n" + n["body"]
 
 
+def _numbers(rows, corpus):
+    return {n["id"]: corpus.add(_text(n) + "\n") for n in rows}  # The same text that linking looked at.
+
+
 def _open(rows, cfg):
     """Names nobody hides: the company, customers, people, and projects the default level already has a record for."""
     opts, known = options(cfg), names(cfg)
     out = {w.casefold() for w in [*opts["open_names"], *re.findall(r"\w+", cfg.get("company", ""))]}
+    narrow = {}
     for n in rows:
-        if strictest([n.get("access", ""), opts["default"]], known) != strictest([opts["default"]], known):
+        level = n.get("access", "")
+        if level not in narrow:
+            narrow[level] = strictest([level, opts["default"]], known) != strictest([opts["default"]], known)
+        if narrow[level]:
             continue
         if n["kind"] in ("Account", "Contact"):
             out.update(w.casefold() for w in re.findall(r"\w+", n["title"]))
@@ -233,25 +257,38 @@ def _open(rows, cfg):
     return out
 
 
-def named(rows, cfg):
+def named(rows, cfg, corpus=None):
     """[(name, level, records it keeps at that level)], so the person hears about it and can say it is no secret."""
     out = []
-    for name, (level, _, spread) in codenames(rows, cfg).items():
-        used = re.compile(r"(?i)(?<!\w)" + re.escape(name) + r"(?!\w)")
-        n = sum(n["access"] == level and original(n) and bool(used.search(_text(n))) for n in rows)
+    corpus = Corpus() if corpus is None else corpus
+    names_ = codenames(rows, cfg, corpus)
+    number = _numbers(rows, corpus) if names_ else {}
+    for name, (level, _, spread) in names_.items():
+        used = set(_using(corpus, name))
+        n = sum(n["access"] == level and original(n) and number[n["id"]] in used for n in rows)
         if n > 1 and not spread:
             out.append((name, level, n))
     return out
 
 
-def codenames(rows, cfg):
+def _using(corpus, name):
+    pattern = re.compile(r"(?i)(?<!\w)" + re.escape(name) + r"(?!\w)")
+    return corpus.look(("code", name), (name,), pattern.search)
+
+
+def codenames(rows, cfg, corpus=None):
     """Project names that only restricted notes introduce: {name: (level, wider records using it, too common to hide)}.
 
     Nobody has to list them. A thread that drops the name in passing would give the project away.
     """
     opts, known = options(cfg), names(cfg)
     base, views = strictest([opts["default"]], known), _views(known)
-    above = lambda n: strictest([n.get("access", ""), base], known) != base
+    higher = {}
+    def above(n):
+        level = n.get("access", "")
+        if level not in higher:
+            higher[level] = strictest([level, base], known) != base
+        return higher[level]
     ours = [n for n in rows if n["kind"] in NOTES or (n["id"].startswith(("item-", "notion-")) and n["kind"] not in EVIDENCE)]
     said = {}
     for n in ours:
@@ -260,14 +297,16 @@ def codenames(rows, cfg):
                 said.setdefault(m[1].casefold(), set()).add(n["access"])
     if not said:
         return {}
-    open_names, wider, out = _open(rows, cfg), [(n, _text(n)) for n in ours if not above(n)], {}
+    corpus = Corpus() if corpus is None else corpus
+    open_names, wider, holders, out = _open(rows, cfg), [n for n in ours if not above(n)], {}, {}
+    for n in wider:
+        holders.setdefault(corpus.add(_text(n) + "\n"), []).append(n)
     for name, levels in sorted(said.items()):
         if name in ORDINARY or name in open_names:
             continue
         # Everyone who may read one of the documents already knows the name.
         level = next((v for v in levels if all(views[v] >= views[o] for o in levels)), None) or strictest(levels, known)
-        used = re.compile(r"(?i)(?<!\w)" + re.escape(name) + r"(?!\w)")
-        hits = [n for n, text in wider if used.search(text)]
+        hits = [n for k in _using(corpus, name) for n in holders.get(k, ())]
         # An everyday word would take half the company's notes with it. The admin decides about those.
         out[name] = (level, hits, len(hits) > max(10, len(wider) / 10))
     return out
@@ -291,18 +330,19 @@ def lookalikes(rows, cfg):
     return sorted(out, key=lambda x: (x[2] - x[1], x[0]))[:12]
 
 
-def _names(n):
+@lru_cache(maxsize=50_000)
+def _names(title, ref):
     """How others would mention this work: its code, its title, or the codename in "Project Juniper"."""
-    title = n["title"].strip()
+    title = title.strip()
     code = re.match(r"(?i)(?:project|operation|codename|initiative)\s*:?\s+(\w{4,})$", title)
     words = [title] if len(title.split()) > 1 and len(title) >= 10 else []
     if code and code[1].casefold() not in ORDINARY:
         words.append(code[1])
     elif code:
         words = []
-    if re.fullmatch(r"[A-Za-z][A-Za-z0-9]*-\d+", str(n.get("ref") or "")):
-        words.append(n["ref"])
-    return [_fold(w) for w in words], re.compile(r"(?i)(?<!\w)(?:" + "|".join(map(re.escape, words)) + r")(?!\w)") if words else None
+    if re.fullmatch(r"[A-Za-z][A-Za-z0-9]*-\d+", ref):
+        words.append(ref)
+    return tuple(_fold(w) for w in words), re.compile(r"(?i)(?<!\w)(?:" + "|".join(map(re.escape, words)) + r")(?!\w)") if words else None
 
 
 def allowed(rows, level, cfg):

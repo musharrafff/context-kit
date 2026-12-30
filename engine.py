@@ -1,18 +1,30 @@
 """Local evidence graph. Imports are data, never commands."""
 import csv
+from functools import lru_cache
 import hashlib
+import os
 import re
 from datetime import date, timedelta
 import access
 import home
-from briefs import mask, owner
+from briefs import mask as _mask, owner
+from corpus import MAIL, Corpus, match
 import stack
 import workspace
-from pathlib import Path
+from pathlib import Path, PurePosixPath
 
 ROOT = Path(__file__).resolve().parent
 
 
+# An update looks at every text again, and nearly all of them are the ones it saw last time.
+_masked = lru_cache(maxsize=300_000)(_mask)
+
+
+def mask(text):
+    return _masked(text) if isinstance(text, str) else _mask(text)
+
+
+@lru_cache(maxsize=300_000)
 def key(kind, value):
     return kind.lower() + "-" + hashlib.sha256(value.casefold().encode()).hexdigest()[:14]
 
@@ -26,9 +38,22 @@ def norm(s):
     return re.sub(r"[\W_]+", "", s.casefold())
 
 
-def match(text, phrase):
-    # The plain check first: it is far faster, and nearly every text fails it.
-    return bool(phrase.strip() and phrase.strip().lower() in text.lower() and re.search(r"(?<!\w)" + re.escape(phrase.strip()) + r"(?!\w)", text, re.I))
+def files(folder):
+    """Every plain file as (relative path, stat), in the order pathlib sorts them. Several times faster on many files."""
+    out, todo = [], [("", str(folder))]
+    while todo:
+        base, place = todo.pop()
+        if not os.path.isdir(place):
+            continue
+        with os.scandir(place) as found:
+            for entry in found:
+                if entry.name.startswith(".") or entry.is_symlink():
+                    continue
+                if entry.is_dir():
+                    todo.append((base + entry.name + "/", entry.path))
+                elif entry.is_file():
+                    out.append((base + entry.name, entry.stat()))
+    return sorted(out, key=lambda x: x[0].split("/"))
 
 
 def records(path):
@@ -56,7 +81,8 @@ def assignments(row, where, issues, prefix=""):
         return {}
 
 
-def ingest(inbox, cfg, demo=False):
+def ingest(inbox, cfg, demo=False, seen=None):
+    """seen remembers text files between runs, so only the ones that changed are read again."""
     nodes, issues, paths, marks = {}, [], {}, {}
     levels = access.names(cfg)
     def mark(ident, names, where):
@@ -66,11 +92,13 @@ def ingest(inbox, cfg, demo=False):
             if not access.find(name, levels):
                 issues.append(f"{where} uses the access level \"{name[:40]}\". Use one of: {', '.join(levels)}.")
         marks.setdefault(ident, []).extend(names)
+    def secret(where, kinds):
+        return f"{where} holds a secret ({', '.join(kinds)}). It was left out. Take it out of the file and keep it in a password manager."
     def safe(text, where):
         """Leave out credentials, also from files a person dropped here. The value is never repeated."""
         text, kinds = mask(text)
         if kinds:
-            issues.append(f"{where} holds a secret ({', '.join(kinds)}). It was left out. Take it out of the file and keep it in a password manager.")
+            issues.append(secret(where, kinds))
         return text
     def add(n, path):
         old = nodes.get(n["id"])
@@ -86,16 +114,38 @@ def ingest(inbox, cfg, demo=False):
         nodes[n["id"]] = n
         paths.setdefault(n["id"], []).append(path)
 
-    for p in sorted(inbox.rglob("*")):
-        rel = p.relative_to(inbox)
-        shown = rel.as_posix()  # The same path, and so the same record ID, on every system.
-        if any(s.startswith(".") for s in rel.parts) or p.is_symlink() or not p.is_file():
-            continue
-        ext = p.suffix.lower()
+    seen, here, setting = {} if seen is None else seen, set(), (demo, tuple(levels), tuple(getattr(levels, "gone", ())))
+    def text_file(shown, p, rel):
+        """What one text file adds: (issues, access marks, records)."""
+        text, said, marked, made = p.read_text(encoding="utf-8-sig").strip(), [], [], []
+        if "\0" in text:
+            return [f"Binary file {shown}. Export as UTF-8 text."], [], []
+        if not text:
+            return [f"Empty file {shown}"], [], []
+        text, kinds = mask(text)
+        if kinds:
+            said.append(secret(shown, kinds))
+        level, text, unknown = access.declared(rel, text, levels)
+        if not text:
+            return [*said, f"Empty file {shown}"], [], []
+        title = text.splitlines()[0].lstrip("# ").strip()[:115] if text.startswith("#") else p.stem
+        url = re.search(r"(?m)^https?://[^\s<>]+$", text)
+        chunks = [text[i:i+40000] for i in range(0, len(text), 40000)]
+        for i, body in enumerate(chunks):
+            label = title + (f" ({i+1}/{len(chunks)})" if len(chunks)>1 else "")
+            status = "Public" if demo and "Public product reference" in text else "Example" if demo else "Review"
+            ident = key("source", f"{shown}/{i}")
+            marked.append((ident, [unknown or level] if not i else [level]))
+            made.append(node("Source", ident, label or p.name, body, status=status, url=url[0] if url else ""))
+        return said, marked, made
+
+    for shown, stat in files(inbox):  # The same path, and so the same record ID, on every system.
+        rel, p = PurePosixPath(shown), inbox / shown
+        ext = rel.suffix.lower()
         if ext not in {".csv", ".md", ".txt", ".json", ".vtt", ".srt"}:
             issues.append(f"Unsupported file {shown}. Export as text, Markdown or CSV.")
             continue
-        if p.stat().st_size > 25_000_000:
+        if stat.st_size > 25_000_000:
             issues.append(f"Split {shown} into files under 25 MB.")
             continue
         if ext == ".csv" and rel.parts[0].lower() == "sources":
@@ -148,35 +198,31 @@ def ingest(inbox, cfg, demo=False):
                     person["why"] = {links[0]: f"Listed at {org} in {rel.name}"}
                 add(person, where)
             continue
-        text = p.read_text(encoding="utf-8-sig").strip()
-        if "\0" in text:
-            issues.append(f"Binary file {shown}. Export as UTF-8 text.")
-            continue
-        if not text:
-            issues.append(f"Empty file {shown}")
-            continue
-        level, text, unknown = access.declared(rel, safe(text, shown), levels)
-        if not text:
-            issues.append(f"Empty file {shown}")
-            continue
-        title = text.splitlines()[0].lstrip("# ").strip()[:115] if text.startswith("#") else p.stem
-        url = re.search(r"(?m)^https?://[^\s<>]+$", text)
-        chunks = [text[i:i+40000] for i in range(0, len(text), 40000)]
-        for i, body in enumerate(chunks):
-            label = title + (f" ({i+1}/{len(chunks)})" if len(chunks)>1 else "")
-            status = "Public" if demo and "Public product reference" in text else "Example" if demo else "Review"
-            ident = key("source", f"{shown}/{i}")
-            mark(ident, [unknown or level] if not i else [level], shown)
-            add(node("Source", ident, label or p.name, body,
-                     status=status, url=url[0] if url else ""), shown)
+        stamp = (stat.st_mtime_ns, stat.st_size, stat.st_ino, setting)
+        here.add(shown)
+        if seen.get(shown, (None,))[0] != stamp:
+            seen[shown] = stamp, text_file(shown, p, rel)
+        said, marked, made = seen[shown][1]
+        issues.extend(said)
+        for ident, names in marked:
+            mark(ident, names, shown)
+        for n in made:
+            add(dict(n, links=[]), shown)
+    for gone in seen.keys() - here:
+        del seen[gone]
     for ident, names in marks.items():
         if names:
             nodes[ident]["access"] = access.strictest(names, levels)
     return nodes, issues, paths
 
 
-def build(nodes, cfg, remote=()):
-    """Compose from scratch each run. Keep Notes separate from generated fields."""
+def build(nodes, cfg, remote=(), corpus=None, linked=False):
+    """Compose from scratch each run. Keep Notes separate from generated fields.
+
+    corpus remembers which texts name what. Pass the same one again and only new texts and new names cost anything.
+    linked says the records already hold their links, as they do in the copy for one level, so only what is made from them is made again.
+    """
+    corpus = Corpus() if corpus is None else corpus
     remote = {r["id"]: r for r in remote}
     for ident, r in remote.items():
         if r.get("native"):
@@ -206,15 +252,35 @@ def build(nodes, cfg, remote=()):
     named = [n for n in items if table.get(n["kind"], {}).get("match_title") and len(n["title"]) >= 8]
     by_email = {}
     for c in contacts:
-        for addr in re.findall(r"[\w.+-]+@[\w.-]+", c["body"]):
+        for addr in MAIL.findall(c["body"]):
             by_email[addr.casefold().rstrip(".")] = c
     def why(n, ident, reason):
         n.setdefault("why", {}).setdefault(ident, reason)
-    for s in sources + items:
-        text = evidence(s)
-        links = list(s["links"])
-        for addr in re.findall(r"[\w.+-]+@[\w.-]+", text):
-            addr = addr.casefold().rstrip(".")
+    number = {s["id"]: corpus.add(evidence(s)) for s in sources + items}
+    holders = {}
+    for ident, k in number.items():
+        holders.setdefault(k, []).append(ident)
+    def naming(table):
+        """{record: [(what it names, the word used)]} for [(what, words)]. The first word that fits counts."""
+        out = {}
+        for what, words in table:
+            done = set()
+            for word in words:
+                for k in corpus.find(word):
+                    if k in holders and k not in done:
+                        done.add(k)
+                        for ident in holders[k]:
+                            out.setdefault(ident, []).append((what, word))
+        return out
+    about = naming([(aid, [w for w in (a["title"], *called.get(a["title"].casefold(), ())) if len(w) >= 3]) for aid, a in accounts.items()] if not linked else ())
+    titled = naming([(n["id"], [n["title"]]) for n in named] if not linked else ())
+    by_id = {n["id"]: n for n in items}
+    if linked:
+        for s in sources + items:
+            s["_accounts"] = accounts.keys() & s["links"]
+    for s in sources + items if not linked else ():
+        links, k = list(s["links"]), number[s["id"]]
+        for addr in corpus.keep("mail", k, lambda text: [a.casefold().rstrip(".") for a in MAIL.findall(text)]):
             c = by_email.get(addr)
             if c:
                 links.extend([c["id"], *[x for x in c["links"] if x in accounts]])
@@ -222,12 +288,10 @@ def build(nodes, cfg, remote=()):
                 for x in c["links"]:
                     if x in accounts:
                         why(s, x, f"Mentions {addr}, a contact at {accounts[x]['title']}")
-        for aid, a in accounts.items():
-            said = next((w for w in (a["title"], *called.get(a["title"].casefold(), ())) if len(w) >= 3 and match(text, w)), None)
-            if said:
-                links.append(aid)
-                why(s, aid, f"Names {said}")
-        for other, reason in [*look(text), *((n, f"Names {n['title']}") for n in named if match(text, n["title"]))]:
+        for aid, said in about.get(s["id"], ()):
+            links.append(aid)
+            why(s, aid, f"Names {said}")
+        for other, reason in [*look(*corpus.keep("refs", k, stack.references)), *((by_id[i], f"Names {word}") for i, word in titled.get(s["id"], ()))]:
             # An explicit link in either direction already says more than a mention.
             if other is not s and s["id"] not in other["links"]:
                 links.append(other["id"])
@@ -253,9 +317,11 @@ def build(nodes, cfg, remote=()):
                 c.setdefault("why", {}).setdefault(a, f"Works at {accounts[a]['title']}")
     topics = []
     for label, phrases in cfg["topics"].items():
-        found = {s["id"]: next((p for p in phrases if match(evidence(s), p)), None) for s in sources}
+        using = {p: set(corpus.find(p)) for p in phrases}
+        said = lambda n: next((p for p in phrases if number[n["id"]] in using[p]), None)
+        found = {s["id"]: said(s) for s in sources}
         hits = [s for s in sources if found[s["id"]]]
-        work = {n["id"]: p for n in items if (p := next((p for p in phrases if match(evidence(n), p)), None))}
+        work = {n["id"]: p for n in items if (p := said(n))}
         if not hits:
             continue
         aids = sorted(set().union(*(s["_accounts"] for s in hits)))
@@ -264,8 +330,8 @@ def build(nodes, cfg, remote=()):
         if work:
             body += f"\n\n{len(work)} work items mention it too."
         # Only phrases found in these records, so a copy never shows a word from above its level.
-        texts = [evidence(s) for s in hits] + [evidence(nodes[i]) for i in work]
-        body += "\n\nPhrases found: " + ", ".join(p for p in phrases if any(match(x, p) for x in texts))
+        texts = {number[i] for i in (*(s["id"] for s in hits), *work)}
+        body += "\n\nPhrases found: " + ", ".join(p for p in phrases if texts & using[p])
         t = node("Topic", key("topic",label), label, body, [s["id"] for s in hits] + list(work))
         t["why"] = {**{s["id"]: f'Mentions "{found[s["id"]]}"' for s in hits}, **{i: f'Mentions "{p}"' for i, p in work.items()}}
         t = merge(t)
@@ -309,7 +375,7 @@ def build(nodes, cfg, remote=()):
         # A team meeting is about projects and work. It does not need a customer.
         internal = lambda s: s["kind"]=="Meeting" and any(i.startswith("item-") for i in s["links"])
         for s in sources:
-            every = [day for day, line in home.dates(evidence(s))]
+            every = corpus.keep("dates", number[s["id"]], lambda text: [day for day, _ in home.dates(text)])
             dates = [day for day in every if day<=date.today().isoformat()]
             planned = s["kind"]=="Meeting" and every  # Its date is still ahead.
             alone = not s["_accounts"] and not internal(s)

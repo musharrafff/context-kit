@@ -41,7 +41,14 @@ PUBLIC = (
     "demo/compass-pricing.md", "demo/compass-privacy.md",
     "examples/contacts.csv", "examples/discovery.md",
     "obsidian/main.js", "obsidian/manifest.json",
-    "ui/map.html", "ui/workspace.html", "tools/release.py",
+    "ui/map.html", "ui/workspace.html", "ui/hub.html", "tools/release.py",
+    "hub.py", "store.py", "corpus.py", "docs/hub.md", "Hub.command", "Hub.bat",
+    "examples/tessolane/drive-leadership/documents.jsonl", "examples/tessolane/gong/calls.jsonl", "examples/tessolane/hubspot/companies.jsonl",
+    "examples/tessolane/hubspot/contacts.jsonl", "examples/tessolane/hubspot/deals.jsonl", "examples/tessolane/hubspot/notes.jsonl",
+    "examples/tessolane/linear/issues.jsonl", "examples/tessolane/linear/projects.jsonl", "examples/tessolane/notion/campaigns.jsonl",
+    "examples/tessolane/notion/goals.jsonl", "examples/tessolane/notion/meetings.jsonl", "examples/tessolane/notion/tasks.jsonl",
+    "examples/tessolane/notion/wiki.jsonl", "examples/tessolane/shared-inbox/emails.jsonl", "examples/tessolane/slack/threads.jsonl",
+    "examples/tessolane/webflow/items.jsonl", "examples/tessolane/zendesk/tickets.jsonl",
 )
 TEST = re.compile(r"tests/test_[A-Za-z0-9_]+\.py")
 PREFIX = "context-kit/"
@@ -96,7 +103,7 @@ def check(name, data):
             raise ValueError("Expected blank company and model in settings.json")
     if name.startswith("MakeHuman "):
         check_demo(name, text)
-    if name.startswith("ui/") and text.count("__DATA__") != 1:
+    if name in ("ui/map.html", "ui/workspace.html") and text.count("__DATA__") != 1:
         raise ValueError(f"Expected an unpopulated template in {name}")
 
 
